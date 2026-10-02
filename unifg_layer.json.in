@@ -1,0 +1,17 @@
+{
+  "file_format_version": "1.0.0",
+  "layer": {
+    "name": "VK_LAYER_UNIFG_frame_generation",
+    "type": "GLOBAL",
+    "library_path": "@CMAKE_INSTALL_FULL_LIBDIR@/libunifg.so",
+    "api_version": "@Vulkan_VERSION@",
+    "implementation_version": "1",
+    "description": "Frame Generation Layer",
+    "enable_environment": {
+      "UNIFG_ENABLE": "1"
+    },
+    "disable_environment": {
+      "UNIFG_DISABLE": "1"
+    }
+  }
+}
