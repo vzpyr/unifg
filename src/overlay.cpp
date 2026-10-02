@@ -1,14 +1,17 @@
 #include "unifg.hpp"
 
+#include "font.hpp"
 #include "imgui.h"
 #include "imgui_impl_vulkan.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
+#include <fstream>
 #include <string>
 
 namespace unifg {
@@ -67,10 +70,10 @@ void updateFps() {
   const std::string game =
       std::to_string(static_cast<int>(displayedGameFps + 0.5F));
   if (!frameGenerationActive)
-    return "unifg - " + game + " fps";
+    return "unifg | " + game + " fps";
   const std::string output =
       std::to_string(static_cast<int>(displayedOutputFps + 0.5F));
-  return "unifg - " + game + " -> " + output + " fps";
+  return "unifg | " + game + " -> " + output + " fps";
 }
 
 [[nodiscard]] std::string statusLine() {
@@ -123,8 +126,14 @@ void applyConfiguration(const bool pipelinesChanged) {
 void buildMenu() {
   if (!menuOpen)
     return;
-  ImGui::SetNextWindowPos(ImVec2(0.0F, 28.0F), ImGuiCond_FirstUseEver);
-  if (!ImGui::Begin("unifg", &menuOpen)) {
+  ImGui::SetNextWindowPos(
+      ImVec2(0.0F, 6.0F + ImGui::GetFontSize() + 6.0F),
+      ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSize(ImVec2(340.0F, 320.0F), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(340.0F, 320.0F),
+                                      ImVec2(FLT_MAX, FLT_MAX));
+  const std::string title = "unifg | " + std::string(unifgVersion);
+  if (!ImGui::Begin(title.c_str(), &menuOpen)) {
     ImGui::End();
     return;
   }
@@ -143,10 +152,14 @@ void buildMenu() {
   bool pipelinesChanged = false;
   bool applied = false;
 
-  static_cast<void>(ImGui::InputText("dll", dllBuffer, sizeof(dllBuffer)));
-  if (ImGui::IsItemDeactivatedAfterEdit()) {
-    config().dll = dllBuffer;
-    pipelinesChanged = true;
+  bool enabled = config().enabled;
+  if (ImGui::Checkbox("frame generation", &enabled)) {
+    config().enabled = enabled;
+    applied = true;
+  }
+  bool fps = config().fps;
+  if (ImGui::Checkbox("fps overlay", &fps)) {
+    config().fps = fps;
     applied = true;
   }
   static_cast<void>(ImGui::SliderInt("multiplier", &multiplierValue, 2, 5));
@@ -154,15 +167,16 @@ void buildMenu() {
     config().multiplier = static_cast<size_t>(multiplierValue);
     applied = true;
   }
+  static_cast<void>(
+      ImGui::SliderFloat("flow", &flowValue, 0.25F, 1.0F, "%.2f"));
+  if (ImGui::IsItemDeactivatedAfterEdit()) {
+    config().flow = flowValue;
+    applied = true;
+  }
   constexpr const char *models[]{"quality", "performance"};
   if (ImGui::Combo("model", &modelIndex, models, 2)) {
     config().model = modelIndex == 1 ? Model::Performance : Model::Quality;
     pipelinesChanged = true;
-    applied = true;
-  }
-  static_cast<void>(ImGui::InputFloat("flow", &flowValue, 0.0F, 0.0F, "%.2f"));
-  if (ImGui::IsItemDeactivatedAfterEdit()) {
-    config().flow = flowValue;
     applied = true;
   }
   constexpr const char *precisions[]{"fp32", "fp16"};
@@ -172,9 +186,10 @@ void buildMenu() {
     pipelinesChanged = true;
     applied = true;
   }
-  bool enabled = config().enabled;
-  if (ImGui::Checkbox("frame generation", &enabled)) {
-    config().enabled = enabled;
+  static_cast<void>(ImGui::InputText("dll", dllBuffer, sizeof(dllBuffer)));
+  if (ImGui::IsItemDeactivatedAfterEdit()) {
+    config().dll = dllBuffer;
+    pipelinesChanged = true;
     applied = true;
   }
   if (applied)
@@ -186,6 +201,7 @@ void buildMenu() {
                        statusLine().c_str());
   else
     ImGui::TextUnformatted(statusLine().c_str());
+  ImGui::End();
 }
 }
 
@@ -207,10 +223,81 @@ void overlayInitialize(const Gpu &gpu, SwapchainState &state) {
     imguiContext = ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.IniFilename = nullptr;
+
     ImFontConfig fontConfig{};
-    fontConfig.SizePixels = 16.0F;
-    io.Fonts->AddFontDefault(&fontConfig);
-    ImGui::StyleColorsDark();
+    fontConfig.FontDataOwnedByAtlas = false;
+    io.Fonts->AddFontFromMemoryTTF(
+        const_cast<uint8_t *>(stackSansTextTtf),
+        static_cast<int>(sizeof(stackSansTextTtf)), 16.0F, &fontConfig);
+
+    ImGuiStyle &style = ImGui::GetStyle();
+    style.WindowRounding = 8.0F;
+    style.ChildRounding = 6.0F;
+    style.FrameRounding = 6.0F;
+    style.PopupRounding = 6.0F;
+    style.ScrollbarRounding = 6.0F;
+    style.GrabRounding = 6.0F;
+    style.TabRounding = 6.0F;
+
+    style.WindowPadding = ImVec2(12.0F, 12.0F);
+    style.FramePadding = ImVec2(8.0F, 5.0F);
+    style.ItemSpacing = ImVec2(8.0F, 8.0F);
+    style.ItemInnerSpacing = ImVec2(6.0F, 6.0F);
+    style.WindowBorderSize = 1.0F;
+    style.FrameBorderSize = 0.0F;
+    style.PopupBorderSize = 1.0F;
+
+    ImVec4 *colors = style.Colors;
+    colors[ImGuiCol_Text] = ImVec4(0.92F, 0.92F, 0.92F, 1.00F);
+    colors[ImGuiCol_TextDisabled] = ImVec4(0.50F, 0.50F, 0.50F, 1.00F);
+    colors[ImGuiCol_WindowBg] = ImVec4(0.08F, 0.08F, 0.09F, 0.92F);
+    colors[ImGuiCol_ChildBg] = ImVec4(0.00F, 0.00F, 0.00F, 0.00F);
+    colors[ImGuiCol_PopupBg] = ImVec4(0.12F, 0.12F, 0.13F, 0.96F);
+    colors[ImGuiCol_Border] = ImVec4(0.22F, 0.22F, 0.24F, 0.60F);
+    colors[ImGuiCol_BorderShadow] = ImVec4(0.00F, 0.00F, 0.00F, 0.00F);
+    colors[ImGuiCol_FrameBg] = ImVec4(0.16F, 0.16F, 0.18F, 0.80F);
+    colors[ImGuiCol_FrameBgHovered] = ImVec4(0.24F, 0.24F, 0.26F, 0.80F);
+    colors[ImGuiCol_FrameBgActive] = ImVec4(0.30F, 0.30F, 0.32F, 0.90F);
+    colors[ImGuiCol_TitleBg] = ImVec4(0.08F, 0.08F, 0.09F, 1.00F);
+    colors[ImGuiCol_TitleBgActive] = ImVec4(0.12F, 0.12F, 0.14F, 1.00F);
+    colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.08F, 0.08F, 0.09F, 0.75F);
+    colors[ImGuiCol_MenuBarBg] = ImVec4(0.10F, 0.10F, 0.11F, 1.00F);
+    colors[ImGuiCol_ScrollbarBg] = ImVec4(0.08F, 0.08F, 0.09F, 0.50F);
+    colors[ImGuiCol_ScrollbarGrab] = ImVec4(0.24F, 0.24F, 0.26F, 0.80F);
+    colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.32F, 0.32F, 0.35F, 0.80F);
+    colors[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.40F, 0.40F, 0.44F, 0.90F);
+    colors[ImGuiCol_CheckMark] = ImVec4(0.92F, 0.92F, 0.92F, 1.00F);
+    colors[ImGuiCol_CheckboxSelectedBg] = ImVec4(0.24F, 0.24F, 0.26F, 1.00F);
+    colors[ImGuiCol_SliderGrab] = ImVec4(0.55F, 0.55F, 0.58F, 1.00F);
+    colors[ImGuiCol_SliderGrabActive] = ImVec4(0.75F, 0.75F, 0.78F, 1.00F);
+    colors[ImGuiCol_Button] = ImVec4(0.18F, 0.18F, 0.20F, 0.80F);
+    colors[ImGuiCol_ButtonHovered] = ImVec4(0.28F, 0.28F, 0.30F, 0.90F);
+    colors[ImGuiCol_ButtonActive] = ImVec4(0.38F, 0.38F, 0.40F, 1.00F);
+    colors[ImGuiCol_Header] = ImVec4(0.20F, 0.20F, 0.22F, 0.80F);
+    colors[ImGuiCol_HeaderHovered] = ImVec4(0.28F, 0.28F, 0.30F, 0.90F);
+    colors[ImGuiCol_HeaderActive] = ImVec4(0.35F, 0.35F, 0.38F, 1.00F);
+    colors[ImGuiCol_Separator] = ImVec4(0.22F, 0.22F, 0.24F, 0.60F);
+    colors[ImGuiCol_SeparatorHovered] = ImVec4(0.35F, 0.35F, 0.38F, 0.78F);
+    colors[ImGuiCol_SeparatorActive] = ImVec4(0.45F, 0.45F, 0.48F, 1.00F);
+    colors[ImGuiCol_ResizeGrip] = ImVec4(0.22F, 0.22F, 0.24F, 0.40F);
+    colors[ImGuiCol_ResizeGripHovered] = ImVec4(0.35F, 0.35F, 0.38F, 0.67F);
+    colors[ImGuiCol_ResizeGripActive] = ImVec4(0.50F, 0.50F, 0.54F, 0.95F);
+    colors[ImGuiCol_Tab] = ImVec4(0.14F, 0.14F, 0.16F, 0.86F);
+    colors[ImGuiCol_TabHovered] = ImVec4(0.26F, 0.26F, 0.28F, 0.80F);
+    colors[ImGuiCol_TabSelected] = ImVec4(0.22F, 0.22F, 0.24F, 1.00F);
+    colors[ImGuiCol_TabDimmed] = ImVec4(0.10F, 0.10F, 0.11F, 0.97F);
+    colors[ImGuiCol_TabDimmedSelected] = ImVec4(0.16F, 0.16F, 0.18F, 1.00F);
+    colors[ImGuiCol_TableHeaderBg] = ImVec4(0.14F, 0.14F, 0.16F, 1.00F);
+    colors[ImGuiCol_TableBorderStrong] = ImVec4(0.24F, 0.24F, 0.26F, 1.00F);
+    colors[ImGuiCol_TableBorderLight] = ImVec4(0.18F, 0.18F, 0.20F, 1.00F);
+    colors[ImGuiCol_TableRowBg] = ImVec4(0.00F, 0.00F, 0.00F, 0.00F);
+    colors[ImGuiCol_TableRowBgAlt] = ImVec4(1.00F, 1.00F, 1.00F, 0.03F);
+    colors[ImGuiCol_TextSelectedBg] = ImVec4(0.35F, 0.35F, 0.38F, 0.45F);
+    colors[ImGuiCol_NavCursor] = ImVec4(0.60F, 0.60F, 0.64F, 0.80F);
+    colors[ImGuiCol_NavWindowingHighlight] = ImVec4(1.00F, 1.00F, 1.00F, 0.70F);
+    colors[ImGuiCol_NavWindowingDimBg] = ImVec4(0.08F, 0.08F, 0.09F, 0.50F);
+    colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0.08F, 0.08F, 0.09F, 0.50F);
   }
 
   static void *vulkanLibrary{nullptr};
@@ -342,25 +429,28 @@ void overlayBuildUi(const Gpu &gpu, SwapchainState &state) {
   ImGui_ImplVulkan_NewFrame();
   ImGui::NewFrame();
 
-  const bool frameGenerationActive = state.provisioned && state.context &&
-                                     config().enabled &&
-                                     status().kind != StatusKind::Error;
-  const std::string fps = fpsLine(frameGenerationActive);
-  ImGui::SetNextWindowPos(ImVec2(4.0F, 4.0F), ImGuiCond_Always);
-  ImGui::SetNextWindowBgAlpha(0.6F);
-  constexpr ImGuiWindowFlags statusFlags =
-      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
-      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs |
-      ImGuiWindowFlags_NoBackground;
-  if (ImGui::Begin("##unifgstatus", nullptr, statusFlags)) {
-    const LayerStatus current = status();
-    if (current.kind == StatusKind::Error)
-      ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F), "%s", fps.c_str());
-    else
-      ImGui::TextUnformatted(fps.c_str());
+  if (config().fps) {
+    const bool frameGenerationActive = state.provisioned && state.context &&
+                                       config().enabled &&
+                                       status().kind != StatusKind::Error;
+    const std::string fps = fpsLine(frameGenerationActive);
+    ImDrawList *drawList = ImGui::GetForegroundDrawList();
+    constexpr ImVec2 pos(6.0F, 6.0F);
+    constexpr ImU32 shadowColor = IM_COL32(0, 0, 0, 220);
+    const ImU32 textColor = (status().kind == StatusKind::Error)
+                                ? IM_COL32(255, 90, 90, 255)
+                                : IM_COL32(235, 235, 235, 255);
+
+    drawList->AddText(ImVec2(pos.x + 1.0F, pos.y + 1.0F), shadowColor,
+                      fps.c_str());
+    drawList->AddText(ImVec2(pos.x - 1.0F, pos.y + 1.0F), shadowColor,
+                      fps.c_str());
+    drawList->AddText(ImVec2(pos.x + 1.0F, pos.y - 1.0F), shadowColor,
+                      fps.c_str());
+    drawList->AddText(ImVec2(pos.x - 1.0F, pos.y - 1.0F), shadowColor,
+                      fps.c_str());
+    drawList->AddText(pos, textColor, fps.c_str());
   }
-  ImGui::End();
 
   buildMenu();
 

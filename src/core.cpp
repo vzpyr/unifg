@@ -243,6 +243,7 @@ void writeConfigUnlocked() {
            << "  \"enabled\": " << (activeConfig.enabled ? "true" : "false")
            << ",\n"
            << "  \"flow\": " << numberString(activeConfig.flow) << ",\n"
+           << "  \"fps\": " << (activeConfig.fps ? "true" : "false") << ",\n"
            << "  \"model\": \""
            << (activeConfig.model == Model::Quality ? "quality" : "performance")
            << "\",\n"
@@ -318,6 +319,7 @@ void loadConfig() {
   bool flowSeen = false;
   bool precisionSeen = false;
   bool enabledSeen = false;
+  bool fpsSeen = false;
   if (parser.consume('}'))
     parseError("empty configuration");
   while (true) {
@@ -356,6 +358,11 @@ void loadConfig() {
         parseError("duplicate key flow");
       flowSeen = true;
       activeConfig.flow = static_cast<float>(parser.parseNumber());
+    } else if (key == "fps") {
+      if (fpsSeen)
+        parseError("duplicate key fps");
+      fpsSeen = true;
+      activeConfig.fps = parser.parseBool();
     } else if (key == "precision") {
       if (precisionSeen)
         parseError("duplicate key precision");
@@ -382,6 +389,8 @@ void loadConfig() {
   if (!dllSeen || !multiplierSeen || !modelSeen || !flowSeen ||
       !precisionSeen || !enabledSeen)
     parseError("missing required key");
+  if (!fpsSeen)
+    activeConfig.fps = true;
   try {
     validateConfig();
   } catch (const Failure &error) {

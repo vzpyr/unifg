@@ -27,6 +27,8 @@
 
 namespace unifg {
 
+constexpr std::string_view unifgVersion = "1.0.0";
+
 struct Failure : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
@@ -61,6 +63,7 @@ struct Config {
   size_t multiplier{2};
   Model model{Model::Quality};
   float flow{0.8F};
+  bool fps{true};
   Precision precision{Precision::Fp32};
   bool enabled{false};
 };

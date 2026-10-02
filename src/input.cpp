@@ -25,8 +25,12 @@ std::chrono::steady_clock::time_point lastToggle{};
 [[nodiscard]] ImGuiKey mapKey(const KeySym symbol) {
   if (symbol >= XK_a && symbol <= XK_z)
     return static_cast<ImGuiKey>(ImGuiKey_A + (symbol - XK_a));
+  if (symbol >= XK_A && symbol <= XK_Z)
+    return static_cast<ImGuiKey>(ImGuiKey_A + (symbol - XK_A));
   if (symbol >= XK_0 && symbol <= XK_9)
     return static_cast<ImGuiKey>(ImGuiKey_0 + (symbol - XK_0));
+  if (symbol >= XK_KP_0 && symbol <= XK_KP_9)
+    return static_cast<ImGuiKey>(ImGuiKey_Keypad0 + (symbol - XK_KP_0));
   switch (symbol) {
   case XK_Return:
     return ImGuiKey_Enter;
@@ -78,6 +82,31 @@ std::chrono::steady_clock::time_point lastToggle{};
     return ImGuiKey_Delete;
   case XK_Insert:
     return ImGuiKey_Insert;
+  case XK_slash:
+  case XK_KP_Divide:
+    return ImGuiKey_Slash;
+  case XK_backslash:
+    return ImGuiKey_Backslash;
+  case XK_period:
+  case XK_KP_Decimal:
+    return ImGuiKey_Period;
+  case XK_comma:
+    return ImGuiKey_Comma;
+  case XK_minus:
+  case XK_KP_Subtract:
+  case XK_underscore:
+    return ImGuiKey_Minus;
+  case XK_equal:
+  case XK_plus:
+  case XK_KP_Equal:
+  case XK_KP_Add:
+    return ImGuiKey_Equal;
+  case XK_semicolon:
+  case XK_colon:
+    return ImGuiKey_Semicolon;
+  case XK_apostrophe:
+  case XK_quotedbl:
+    return ImGuiKey_Apostrophe;
   default:
     return ImGuiKey_None;
   }
@@ -87,18 +116,16 @@ void setGrabs(const bool active) {
   if (active == grabActive)
     return;
   if (active) {
+    const Window grabWin =
+        (hasWindow && targetWindow != 0) ? targetWindow : root;
     const int pointerResult =
-        XGrabPointer(display, root, False,
+        XGrabPointer(display, grabWin, False,
                      ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
                      GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
     pointerGrabbed = pointerResult == GrabSuccess;
     const int keyboardResult = XGrabKeyboard(
-        display, root, False, GrabModeAsync, GrabModeAsync, CurrentTime);
+        display, grabWin, False, GrabModeAsync, GrabModeAsync, CurrentTime);
     keyboardGrabbed = keyboardResult == GrabSuccess;
-    if (!pointerGrabbed || !keyboardGrabbed)
-      log("input grab unavailable: pointer=" +
-          std::string(pointerGrabbed ? "on" : "off") +
-          " keyboard=" + std::string(keyboardGrabbed ? "on" : "off"));
     grabActive = true;
   } else {
     if (pointerGrabbed)
@@ -149,6 +176,7 @@ void feedPointerFromQuery() {
   if (!XQueryPointer(display, root, &returnRoot, &child, &rootX, &rootY,
                      &windowX, &windowY, &mask))
     return;
+  feedPointer(rootX, rootY);
 }
 }
 
@@ -167,9 +195,12 @@ void inputInitialize() {
     log("input unavailable: f8 keycode is missing");
     return;
   }
+  auto previousHandler =
+      XSetErrorHandler([](Display *, XErrorEvent *) -> int { return 0; });
   XGrabKey(display, toggleKey, AnyModifier, root, False, GrabModeAsync,
            GrabModeAsync);
-  XFlush(display);
+  XSync(display, False);
+  XSetErrorHandler(previousHandler);
   log("input initialized");
 }
 
@@ -195,6 +226,12 @@ void inputSetWindow(const SurfaceWindow &window, const VkExtent2D extent) {
   hasWindow = resolved != 0;
   targetWindow = resolved;
   targetExtent = extent;
+  if (hasWindow && display) {
+    XSelectInput(display, targetWindow,
+                 KeyPressMask | KeyReleaseMask | ButtonPressMask |
+                     ButtonReleaseMask | PointerMotionMask |
+                     StructureNotifyMask);
+  }
 }
 
 [[nodiscard]] bool inputPoll(const bool overlayOpen) {
@@ -203,6 +240,20 @@ void inputSetWindow(const SurfaceWindow &window, const VkExtent2D extent) {
   setGrabs(overlayOpen);
 
   bool toggle = false;
+  if (toggleKey != 0) {
+    char keymap[32]{};
+    XQueryKeymap(display, keymap);
+    const bool isPressed =
+        (keymap[toggleKey / 8] & (1 << (toggleKey % 8))) != 0;
+    if (isPressed) {
+      const auto now = std::chrono::steady_clock::now();
+      if (now - lastToggle > std::chrono::milliseconds(300)) {
+        lastToggle = now;
+        toggle = true;
+      }
+    }
+  }
+
   XEvent event;
   while (XCheckMaskEvent(display,
                          KeyPressMask | KeyReleaseMask | ButtonPressMask |
@@ -219,7 +270,7 @@ void inputSetWindow(const SurfaceWindow &window, const VkExtent2D extent) {
         }
         break;
       }
-      if (!overlayOpen || !keyboardGrabbed)
+      if (!overlayOpen)
         break;
       const KeySym symbol = XLookupKeysym(&event.xkey, 0);
       const ImGuiKey key = mapKey(symbol);
@@ -228,13 +279,13 @@ void inputSetWindow(const SurfaceWindow &window, const VkExtent2D extent) {
       char text[64]{};
       const int length =
           XLookupString(&event.xkey, text, sizeof(text) - 1, nullptr, nullptr);
-      if (length > 0 && text[0] >= 0x20)
+      if (length > 0 && static_cast<unsigned char>(text[0]) >= 0x20)
         ImGui::GetIO().AddInputCharactersUTF8(text);
       break;
     }
     case KeyRelease: {
       const KeyCode keycode = static_cast<KeyCode>(event.xkey.keycode);
-      if (keycode == toggleKey || !keyboardGrabbed)
+      if (keycode == toggleKey || !overlayOpen)
         break;
       const KeySym symbol = XLookupKeysym(&event.xkey, 0);
       const ImGuiKey key = mapKey(symbol);
@@ -244,7 +295,7 @@ void inputSetWindow(const SurfaceWindow &window, const VkExtent2D extent) {
     }
     case ButtonPress:
     case ButtonRelease: {
-      if (!overlayOpen || !grabActive)
+      if (!overlayOpen)
         break;
       const int button = event.xbutton.button;
       const bool pressed = event.type == ButtonPress;
@@ -261,7 +312,7 @@ void inputSetWindow(const SurfaceWindow &window, const VkExtent2D extent) {
       break;
     }
     case MotionNotify:
-      if (!overlayOpen || !grabActive)
+      if (!overlayOpen)
         break;
       feedPointer(event.xmotion.x_root, event.xmotion.y_root);
       break;
@@ -269,7 +320,7 @@ void inputSetWindow(const SurfaceWindow &window, const VkExtent2D extent) {
       break;
     }
   }
-  if (overlayOpen && grabActive)
+  if (overlayOpen)
     feedPointerFromQuery();
   return toggle;
 }
