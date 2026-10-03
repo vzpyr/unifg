@@ -129,8 +129,8 @@ void buildMenu() {
   ImGui::SetNextWindowPos(
       ImVec2(0.0F, 6.0F + ImGui::GetFontSize() + 6.0F),
       ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowSize(ImVec2(340.0F, 320.0F), ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowSizeConstraints(ImVec2(340.0F, 320.0F),
+  ImGui::SetNextWindowSize(ImVec2(340.0F, 340.0F), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(340.0F, 340.0F),
                                       ImVec2(FLT_MAX, FLT_MAX));
   const std::string title = "unifg | " + std::string(unifgVersion);
   if (!ImGui::Begin(title.c_str(), &menuOpen)) {
@@ -161,6 +161,11 @@ void buildMenu() {
   if (ImGui::Checkbox("fps overlay", &fps)) {
     config().fps = fps;
     applied = true;
+  }
+  bool debugFlow = config().debugFlow;
+  if (ImGui::Checkbox("debug motion flow", &debugFlow)) {
+    config().debugFlow = debugFlow;
+    saveConfig();
   }
   static_cast<void>(ImGui::SliderInt("multiplier", &multiplierValue, 2, 5));
   if (ImGui::IsItemDeactivatedAfterEdit()) {

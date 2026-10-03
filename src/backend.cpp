@@ -967,8 +967,17 @@ void CommandBuffer::blit(
     const Gpu &gpu, const std::span<const VkImageMemoryBarrier> preBarriers,
     const VkImage source, const VkImage destination, const VkExtent2D extent,
     const std::span<const VkImageMemoryBarrier> postBarriers) const {
+  this->blit(gpu, preBarriers, source, destination, extent, extent,
+             postBarriers);
+}
+
+void CommandBuffer::blit(
+    const Gpu &gpu, const std::span<const VkImageMemoryBarrier> preBarriers,
+    const VkImage source, const VkImage destination, const VkExtent2D srcExtent,
+    const VkExtent2D dstExtent,
+    const std::span<const VkImageMemoryBarrier> postBarriers) const {
   gpu.dfn.CmdPipelineBarrier(
-      this->commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+      this->commandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, VK_NULL_HANDLE, 0, VK_NULL_HANDLE,
       static_cast<uint32_t>(preBarriers.size()), preBarriers.data());
 
@@ -981,8 +990,8 @@ void CommandBuffer::blit(
       .srcOffsets =
           {
               {0, 0, 0},
-              {static_cast<int32_t>(extent.width),
-               static_cast<int32_t>(extent.height), 1},
+              {static_cast<int32_t>(srcExtent.width),
+               static_cast<int32_t>(srcExtent.height), 1},
           },
       .dstSubresource =
           {
@@ -992,18 +1001,18 @@ void CommandBuffer::blit(
       .dstOffsets =
           {
               {0, 0, 0},
-              {static_cast<int32_t>(extent.width),
-               static_cast<int32_t>(extent.height), 1},
+              {static_cast<int32_t>(dstExtent.width),
+               static_cast<int32_t>(dstExtent.height), 1},
           },
   };
   gpu.dfn.CmdBlitImage(this->commandBuffer, source,
                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
-                       VK_FILTER_NEAREST);
+                       VK_FILTER_LINEAR);
 
   gpu.dfn.CmdPipelineBarrier(
       this->commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-      VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, VK_NULL_HANDLE, 0,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, VK_NULL_HANDLE, 0,
       VK_NULL_HANDLE, static_cast<uint32_t>(postBarriers.size()),
       postBarriers.data());
 }

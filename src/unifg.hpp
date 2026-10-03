@@ -59,6 +59,7 @@ enum class Encoding : uint8_t {
 };
 
 struct Config {
+  bool debugFlow{false};
   std::string dll;
   size_t multiplier{2};
   Model model{Model::Quality};
@@ -450,6 +451,10 @@ public:
                       std::span<const VkImageMemoryBarrier> barriers) const;
   void blit(const Gpu &gpu, std::span<const VkImageMemoryBarrier> preBarriers,
             VkImage source, VkImage destination, VkExtent2D extent,
+            std::span<const VkImageMemoryBarrier> postBarriers) const;
+  void blit(const Gpu &gpu, std::span<const VkImageMemoryBarrier> preBarriers,
+            VkImage source, VkImage destination, VkExtent2D srcExtent,
+            VkExtent2D dstExtent,
             std::span<const VkImageMemoryBarrier> postBarriers) const;
   void dispatch(const Gpu &gpu, const Shader &shader, VkDescriptorSet set,
                 std::span<const VkImageMemoryBarrier> barriers, uint32_t x,

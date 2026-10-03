@@ -229,12 +229,6 @@ void inputSetWindow(const SurfaceWindow &window, const VkExtent2D extent) {
   hasWindow = resolved != 0;
   targetWindow = resolved;
   targetExtent = extent;
-  if (hasWindow && display) {
-    XSelectInput(display, targetWindow,
-                 KeyPressMask | KeyReleaseMask | ButtonPressMask |
-                     ButtonReleaseMask | PointerMotionMask |
-                     StructureNotifyMask);
-  }
 }
 
 [[nodiscard]] bool inputPoll(const bool overlayOpen) {
@@ -258,10 +252,8 @@ void inputSetWindow(const SurfaceWindow &window, const VkExtent2D extent) {
   }
 
   XEvent event;
-  while (XCheckMaskEvent(display,
-                         KeyPressMask | KeyReleaseMask | ButtonPressMask |
-                             ButtonReleaseMask | PointerMotionMask,
-                         &event)) {
+  while (XPending(display) > 0) {
+    XNextEvent(display, &event);
     switch (event.type) {
     case KeyPress: {
       const KeyCode keycode = static_cast<KeyCode>(event.xkey.keycode);

@@ -1,13 +1,33 @@
 #include "unifg.hpp"
 
 #include <array>
+#include <chrono>
 #include <span>
 #include <string>
+#include <thread>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+#endif
 
 namespace unifg {
 namespace {
 constexpr uint64_t fenceTimeoutNs = 250'000'000;
 constexpr uint64_t acquireTimeoutNs = 50'000'000;
+
+void waitTarget(const std::chrono::steady_clock::time_point target) {
+  auto current = std::chrono::steady_clock::now();
+  if (current >= target)
+    return;
+  const auto diff = target - current;
+  if (diff > std::chrono::milliseconds(2)) {
+    std::this_thread::sleep_for(diff - std::chrono::milliseconds(1));
+  }
+  while (std::chrono::steady_clock::now() < target) {
+#if defined(__x86_64__) || defined(_M_X64)
+    _mm_pause();
+#endif
+  }
+}
 
 [[nodiscard]] Gpu *findGpu(const VkDevice device) {
   InstanceState *instance = instanceState();
@@ -161,6 +181,21 @@ VkResult presentFrames(const VkQueue queue, const VkPresentInfoKHR *info) {
       if (status().kind != StatusKind::On)
         setStatus(StatusKind::On);
 
+      static auto previousPresentStart = std::chrono::steady_clock::now();
+      static uint64_t smoothedFrameDurationNs = 16'666'666;
+      const auto roundStart = std::chrono::steady_clock::now();
+      const auto elapsedSinceLast = static_cast<uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              roundStart - previousPresentStart)
+              .count());
+      previousPresentStart = roundStart;
+      if (elapsedSinceLast >= 4'000'000 && elapsedSinceLast <= 100'000'000) {
+        smoothedFrameDurationNs =
+            (smoothedFrameDurationNs * 4 + elapsedSinceLast) / 5;
+      }
+      const size_t totalPresents = 1U + generatedFrames;
+      const uint64_t sliceNs = smoothedFrameDurationNs / totalPresents;
+
       size_t submittedGenerated = 0;
       bool outOfDate = false;
       if (!warmup) {
@@ -216,6 +251,10 @@ VkResult presentFrames(const VkQueue queue, const VkPresentInfoKHR *info) {
           if (!presentSucceeded(generatedResult))
             throw VkFailure(generatedResult, "vkQueuePresentKHR()");
           submittedGenerated++;
+
+          const auto targetTime =
+              roundStart + std::chrono::nanoseconds(sliceNs * (index + 1U));
+          waitTarget(targetTime);
         }
       }
 

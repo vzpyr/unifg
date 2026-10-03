@@ -239,6 +239,8 @@ void writeConfigUnlocked() {
     if (!stream.is_open())
       throw Failure("unable to write ~/.unifg.json");
     stream << "{\n"
+           << "  \"debugFlow\": "
+           << (activeConfig.debugFlow ? "true" : "false") << ",\n"
            << "  \"dll\": \"" << escapeJson(activeConfig.dll) << "\",\n"
            << "  \"enabled\": " << (activeConfig.enabled ? "true" : "false")
            << ",\n"
@@ -313,6 +315,7 @@ void loadConfig() {
   Parser parser{.text = text};
   parser.expect('{');
   bool first = true;
+  bool debugFlowSeen = false;
   bool dllSeen = false;
   bool multiplierSeen = false;
   bool modelSeen = false;
@@ -328,7 +331,12 @@ void loadConfig() {
     first = false;
     const std::string key = parser.parseString();
     parser.expect(':');
-    if (key == "dll") {
+    if (key == "debugFlow") {
+      if (debugFlowSeen)
+        parseError("duplicate key debugFlow");
+      debugFlowSeen = true;
+      activeConfig.debugFlow = parser.parseBool();
+    } else if (key == "dll") {
       if (dllSeen)
         parseError("duplicate key dll");
       dllSeen = true;
@@ -389,6 +397,8 @@ void loadConfig() {
   if (!dllSeen || !multiplierSeen || !modelSeen || !flowSeen ||
       !precisionSeen || !enabledSeen)
     parseError("missing required key");
+  if (!debugFlowSeen)
+    activeConfig.debugFlow = false;
   if (!fpsSeen)
     activeConfig.fps = true;
   try {

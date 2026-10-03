@@ -207,13 +207,18 @@ struct ManagedShaderBuilder {
     std::vector<VkImageMemoryBarrier> barriers;
     barriers.reserve(this->sampledImages.size() + this->storageImages.size());
     for (const Image *const image : this->sampledImages)
-      barriers.push_back(barrier(image->handle(), VK_ACCESS_SHADER_WRITE_BIT,
+      barriers.push_back(barrier(image->handle(),
+                                 VK_ACCESS_SHADER_WRITE_BIT |
+                                     VK_ACCESS_SHADER_READ_BIT,
                                  VK_ACCESS_SHADER_READ_BIT,
                                  VK_IMAGE_LAYOUT_GENERAL,
                                  VK_IMAGE_LAYOUT_GENERAL));
     for (const Image *const image : this->storageImages)
-      barriers.push_back(barrier(image->handle(), VK_ACCESS_SHADER_READ_BIT,
-                                 VK_ACCESS_SHADER_WRITE_BIT,
+      barriers.push_back(barrier(image->handle(),
+                                 VK_ACCESS_SHADER_WRITE_BIT |
+                                     VK_ACCESS_SHADER_READ_BIT,
+                                 VK_ACCESS_SHADER_WRITE_BIT |
+                                     VK_ACCESS_SHADER_READ_BIT,
                                  VK_IMAGE_LAYOUT_GENERAL,
                                  VK_IMAGE_LAYOUT_GENERAL));
     return ManagedShader{
@@ -621,7 +626,9 @@ struct Gamma1 {
                                          VK_IMAGE_USAGE_SAMPLED_BIT,
                                      ctx.imagePool.get());
     this->image.emplace(*ctx.gpu, extent, VK_FORMAT_R16G16B16A16_SFLOAT,
-                        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                        VK_IMAGE_USAGE_STORAGE_BIT |
+                            VK_IMAGE_USAGE_SAMPLED_BIT |
+                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                         ctx.imagePool.get());
     const ModelPipelines &shaders = *ctx.shaders;
     this->sets.at(0) = ManagedShaderBuilder()
@@ -1128,8 +1135,10 @@ void SwapContext::submitSource(
   Image &target = this->backendFrameIndex % 2 == 0 ? state.sourceImages.first
                                                    : state.sourceImages.second;
   const std::array preBarriers{
-      barrier(realImage, VK_ACCESS_NONE, VK_ACCESS_TRANSFER_READ_BIT,
-              VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+      barrier(realImage,
+              VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                  VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+              VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
       barrier(target.handle(), VK_ACCESS_NONE, VK_ACCESS_TRANSFER_WRITE_BIT,
               VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
@@ -1138,6 +1147,10 @@ void SwapContext::submitSource(
       barrier(realImage, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT,
               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
               VK_IMAGE_LAYOUT_PRESENT_SRC_KHR),
+      barrier(target.handle(), VK_ACCESS_TRANSFER_WRITE_BIT,
+              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+              VK_IMAGE_LAYOUT_GENERAL),
   };
   CommandBuffer &commandBuffer = state.sourceCommand;
   commandBuffer.begin(*state.gpu);
@@ -1156,16 +1169,23 @@ void SwapContext::submitGenerated(
     const VkSemaphore previous, const uint64_t timelineWait,
     const bool withFence, const std::function<void(VkCommandBuffer)> &overlay) {
   Impl &state = *this->impl;
-  Image &dest = state.destImages.at(index);
+  const bool debug = config().debugFlow;
+  const Image &source = debug ? state.passes.at(index).gamma1.at(6).getImage()
+                              : state.destImages.at(index);
+  const VkExtent2D sourceExtent =
+      debug ? source.imageExtent() : state.ctx.sourceExtent;
   const std::array preBarriers{
-      barrier(dest.handle(), VK_ACCESS_NONE, VK_ACCESS_TRANSFER_READ_BIT,
-              VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
+      barrier(source.handle(),
+              VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
+              VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
+              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
       barrier(swapImage, VK_ACCESS_NONE, VK_ACCESS_TRANSFER_WRITE_BIT,
               VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
   };
   const std::array postBarriers{
-      barrier(dest.handle(), VK_ACCESS_TRANSFER_READ_BIT,
-              VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      barrier(source.handle(), VK_ACCESS_TRANSFER_READ_BIT,
+              VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
+              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
               VK_IMAGE_LAYOUT_GENERAL),
       barrier(swapImage, VK_ACCESS_TRANSFER_WRITE_BIT,
               VK_ACCESS_MEMORY_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -1173,8 +1193,8 @@ void SwapContext::submitGenerated(
   };
   CommandBuffer &commandBuffer = state.generatedCommands.at(index);
   commandBuffer.begin(*state.gpu);
-  commandBuffer.blit(*state.gpu, preBarriers, dest.handle(), swapImage,
-                     state.ctx.sourceExtent, postBarriers);
+  commandBuffer.blit(*state.gpu, preBarriers, source.handle(), swapImage,
+                     sourceExtent, state.ctx.sourceExtent, postBarriers);
   static_cast<void>(framebufferIndex);
   overlay(commandBuffer.handle());
   commandBuffer.end(*state.gpu);
