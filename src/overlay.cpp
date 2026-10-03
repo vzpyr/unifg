@@ -279,15 +279,17 @@ void buildMenu() {
     ImGui::TextUnformatted(statusLine().c_str());
   ImGui::End();
 }
-} // namespace
+}
 
 void overlayInitialize(const Gpu &gpu, SwapchainState &state) {
   InstanceState *instance = instanceState();
   if (!instance)
     throw Failure("vulkan instance state is unavailable");
+  if (instance->overlayInitialized && instance->overlayDevice != gpu.device) {
+    log("overlay already active on another device; skipping for this device");
+    return;
+  }
   imguiGpu = &gpu;
-  if (instance->overlayInitialized && instance->overlayDevice != gpu.device)
-    throw Failure("multiple vulkan devices are not supported");
   if (instance->overlayInitialized) {
     gpu.dfn.DeviceWaitIdle(gpu.device);
     ImGui_ImplVulkan_Shutdown();
@@ -481,7 +483,8 @@ void overlayBuildUi(const Gpu &gpu, SwapchainState &state) {
   static_cast<void>(gpu);
   static_cast<void>(state);
   InstanceState *instance = instanceState();
-  if (!instance || !instance->overlayInitialized || !imguiContext)
+  if (!instance || !instance->overlayInitialized || !imguiContext ||
+      instance->overlayDevice != gpu.device)
     return;
 
   if (inputPoll(menuOpen))
@@ -538,7 +541,8 @@ void overlayRecord(const Gpu &gpu, SwapchainState &state,
                    const VkCommandBuffer commandBuffer,
                    const uint32_t imageIndex) {
   InstanceState *instance = instanceState();
-  if (!instance || !instance->overlayInitialized || !imguiContext)
+  if (!instance || !instance->overlayInitialized || !imguiContext ||
+      instance->overlayDevice != gpu.device)
     return;
   if (imageIndex >= state.overlay.framebuffers.size())
     return;
@@ -574,4 +578,4 @@ void overlayRecord(const Gpu &gpu, SwapchainState &state,
   gpu.dfn.CmdEndRenderPass(commandBuffer);
 }
 
-} // namespace unifg
+}

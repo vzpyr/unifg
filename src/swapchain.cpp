@@ -256,7 +256,7 @@ void destroyOverlayTargets(const Gpu &gpu, SwapchainState &state) {
                               VK_NULL_HANDLE);
   state.overlay = OverlayTargets{};
 }
-} // namespace
+}
 
 std::unordered_map<VkSwapchainKHR, SwapchainState> &swapchainStates() {
   return states;
@@ -296,7 +296,8 @@ void initializeSwapchainState(Gpu &gpu, SwapchainState &state,
     overlayInitialize(gpu, state);
 
     const bool contextReady = state.provisioned && config().enabled &&
-                              status().kind != StatusKind::Error;
+                              status().kind != StatusKind::Error &&
+                              gpu.frameGenSupported;
     if (!contextReady)
       return;
 
@@ -304,7 +305,7 @@ void initializeSwapchainState(Gpu &gpu, SwapchainState &state,
     if (!instance)
       throw Failure("vulkan instance state is unavailable");
     if (isAfmfModel(config().model)) {
-      if (!instance->afmfPipelines ||
+      if (!instance->afmfPipelines || instance->pipelineDevice != gpu.device ||
           instance->pipelineRevision != configRevision()) {
         gpu.dfn.DeviceWaitIdle(gpu.device);
         for (auto &[handle, other] : states)
@@ -314,10 +315,11 @@ void initializeSwapchainState(Gpu &gpu, SwapchainState &state,
         instance->afmfPipelines.reset();
         instance->afmfPipelines =
             buildAfmfPipelines(gpu, config().afmfStaticBlockSad);
+        instance->pipelineDevice = gpu.device;
         instance->pipelineRevision = configRevision();
       }
     } else {
-      if (!instance->pipelines ||
+      if (!instance->pipelines || instance->pipelineDevice != gpu.device ||
           instance->pipelineRevision != configRevision()) {
         gpu.dfn.DeviceWaitIdle(gpu.device);
         for (auto &[handle, other] : states)
@@ -328,6 +330,7 @@ void initializeSwapchainState(Gpu &gpu, SwapchainState &state,
         const ModelShaders shaders =
             loadModelShaders(config().dll, config().model);
         instance->pipelines = buildModelPipelines(gpu, shaders);
+        instance->pipelineDevice = gpu.device;
         instance->pipelineRevision = configRevision();
       }
     }
@@ -388,10 +391,18 @@ VkResult createSwapchain(const VkDevice device,
   const bool frameGenerationRequested =
       config().enabled && status().kind != StatusKind::Error;
   if (frameGenerationRequested) {
-    formatSupported = supportsFormat(info->imageFormat, info->imageColorSpace);
-    if (!formatSupported)
-      unsupportedReason =
-          "the swapchain format has no frame generation transport";
+    if (!gpu.frameGenSupported) {
+      formatSupported = false;
+      unsupportedReason = gpu.unsupportedReason.empty()
+                              ? "device does not support frame generation"
+                              : gpu.unsupportedReason;
+    } else {
+      formatSupported =
+          supportsFormat(info->imageFormat, info->imageColorSpace);
+      if (!formatSupported)
+        unsupportedReason =
+            "the swapchain format has no frame generation transport";
+    }
     if (formatSupported) {
       newInfo.imageUsage |=
           VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -499,4 +510,4 @@ void destroySwapchain(const VkDevice device, const VkSwapchainKHR swapchain,
   log("vkDestroySwapchainKHR reached without device state");
 }
 
-} // namespace unifg
+}

@@ -39,7 +39,11 @@ template <typename T>
   return InstanceFuncs{
       .DestroyInstance = instanceProc<PFN_vkDestroyInstance>(
           next, instance, "vkDestroyInstance", true),
-      .EnumeratePhysicalDevices = nullptr,
+      .EnumeratePhysicalDevices = instanceProc<PFN_vkEnumeratePhysicalDevices>(
+          next, instance, "vkEnumeratePhysicalDevices", false),
+      .EnumeratePhysicalDeviceGroups =
+          instanceProc<PFN_vkEnumeratePhysicalDeviceGroups>(
+              next, instance, "vkEnumeratePhysicalDeviceGroups", false),
       .GetPhysicalDeviceQueueFamilyProperties =
           instanceProc<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
               next, instance, "vkGetPhysicalDeviceQueueFamilyProperties", true),
@@ -131,11 +135,74 @@ void mutateDeviceFeatures(const Gpu &gpu, VkDeviceCreateInfo &info,
     info.pNext = &chainedFeatures;
   }
 }
-} // namespace
+}
 
 LayerInfo *layerInfo() { return globalLayerInfo.get(); }
 
 InstanceState *instanceState() { return globalInstanceState.get(); }
+
+VkResult enumeratePhysicalDevices(const VkInstance instance,
+                                  uint32_t *const pPhysicalDeviceCount,
+                                  VkPhysicalDevice *const pPhysicalDevices) {
+  PFN_vkEnumeratePhysicalDevices nextEnumerate = nullptr;
+  {
+    const std::lock_guard lock(stateMutex());
+    if (!globalInstanceState)
+      return VK_ERROR_INITIALIZATION_FAILED;
+    const auto found = globalInstanceState->instances.find(instance);
+    if (found == globalInstanceState->instances.end() ||
+        !found->second.funcs.EnumeratePhysicalDevices)
+      return VK_ERROR_INITIALIZATION_FAILED;
+    nextEnumerate = found->second.funcs.EnumeratePhysicalDevices;
+  }
+  const VkResult result =
+      nextEnumerate(instance, pPhysicalDeviceCount, pPhysicalDevices);
+  if (result == VK_SUCCESS && pPhysicalDevices && pPhysicalDeviceCount) {
+    const std::lock_guard lock(stateMutex());
+    if (globalInstanceState) {
+      for (uint32_t index = 0; index < *pPhysicalDeviceCount; ++index) {
+        if (pPhysicalDevices[index] != VK_NULL_HANDLE)
+          globalInstanceState->physicalToInstance[pPhysicalDevices[index]] =
+              instance;
+      }
+    }
+  }
+  return result;
+}
+
+VkResult enumeratePhysicalDeviceGroups(
+    const VkInstance instance, uint32_t *const pPhysicalDeviceGroupCount,
+    VkPhysicalDeviceGroupProperties *const pPhysicalDeviceGroupProperties) {
+  PFN_vkEnumeratePhysicalDeviceGroups nextEnumerate = nullptr;
+  {
+    const std::lock_guard lock(stateMutex());
+    if (!globalInstanceState)
+      return VK_ERROR_INITIALIZATION_FAILED;
+    const auto found = globalInstanceState->instances.find(instance);
+    if (found == globalInstanceState->instances.end() ||
+        !found->second.funcs.EnumeratePhysicalDeviceGroups)
+      return VK_ERROR_INITIALIZATION_FAILED;
+    nextEnumerate = found->second.funcs.EnumeratePhysicalDeviceGroups;
+  }
+  const VkResult result = nextEnumerate(instance, pPhysicalDeviceGroupCount,
+                                        pPhysicalDeviceGroupProperties);
+  if (result == VK_SUCCESS && pPhysicalDeviceGroupProperties &&
+      pPhysicalDeviceGroupCount) {
+    const std::lock_guard lock(stateMutex());
+    if (globalInstanceState) {
+      for (uint32_t i = 0; i < *pPhysicalDeviceGroupCount; ++i) {
+        for (uint32_t j = 0;
+             j < pPhysicalDeviceGroupProperties[i].physicalDeviceCount; ++j) {
+          const VkPhysicalDevice phys =
+              pPhysicalDeviceGroupProperties[i].physicalDevices[j];
+          if (phys != VK_NULL_HANDLE)
+            globalInstanceState->physicalToInstance[phys] = instance;
+        }
+      }
+    }
+  }
+  return result;
+}
 
 void initializeLayer() {
   std::call_once(initializeOnce, [] {
@@ -157,6 +224,31 @@ void initializeLayer() {
          reinterpret_cast<PFN_vkVoidFunction>(
              +[](VkInstance instance, const VkAllocationCallbacks *allocator) {
                destroyInstance(instance, allocator);
+             })},
+        {"vkEnumeratePhysicalDevices",
+         reinterpret_cast<PFN_vkVoidFunction>(
+             +[](VkInstance instance, uint32_t *pPhysicalDeviceCount,
+                 VkPhysicalDevice *pPhysicalDevices) -> VkResult {
+               return enumeratePhysicalDevices(instance, pPhysicalDeviceCount,
+                                               pPhysicalDevices);
+             })},
+        {"vkEnumeratePhysicalDeviceGroups",
+         reinterpret_cast<PFN_vkVoidFunction>(
+             +[](VkInstance instance, uint32_t *pPhysicalDeviceGroupCount,
+                 VkPhysicalDeviceGroupProperties
+                     *pPhysicalDeviceGroupProperties) -> VkResult {
+               return enumeratePhysicalDeviceGroups(
+                   instance, pPhysicalDeviceGroupCount,
+                   pPhysicalDeviceGroupProperties);
+             })},
+        {"vkEnumeratePhysicalDeviceGroupsKHR",
+         reinterpret_cast<PFN_vkVoidFunction>(
+             +[](VkInstance instance, uint32_t *pPhysicalDeviceGroupCount,
+                 VkPhysicalDeviceGroupProperties
+                     *pPhysicalDeviceGroupProperties) -> VkResult {
+               return enumeratePhysicalDeviceGroups(
+                   instance, pPhysicalDeviceGroupCount,
+                   pPhysicalDeviceGroupProperties);
              })},
         {"vkCreateDevice", reinterpret_cast<PFN_vkVoidFunction>(
                                +[](VkPhysicalDevice physical,
@@ -197,10 +289,21 @@ void initializeLayer() {
                InstanceState *state = instanceState();
                if (!state)
                  return VK_ERROR_INITIALIZATION_FAILED;
-               const VkResult result = state->funcs.CreateXlibSurfaceKHR(
-                   instance, createInfo, allocator, surface);
+               const auto instFound = state->instances.find(instance);
+               PFN_vkCreateXlibSurfaceKHR create =
+                   instFound != state->instances.end()
+                       ? instFound->second.funcs.CreateXlibSurfaceKHR
+                       : nullptr;
+               if (!create)
+                 return VK_ERROR_INITIALIZATION_FAILED;
+               const VkResult result =
+                   create(instance, createInfo, allocator, surface);
                if (result == VK_SUCCESS)
-                 state->surfaces[*surface].xlibWindow = createInfo->window;
+                 state->surfaces[*surface] = SurfaceWindow{
+                     .xlibWindow = createInfo->window,
+                     .xcbWindow = 0,
+                     .instance = instance,
+                 };
                return result;
              })},
         {"vkCreateXcbSurfaceKHR",
@@ -212,10 +315,21 @@ void initializeLayer() {
                InstanceState *state = instanceState();
                if (!state)
                  return VK_ERROR_INITIALIZATION_FAILED;
-               const VkResult result = state->funcs.CreateXcbSurfaceKHR(
-                   instance, createInfo, allocator, surface);
+               const auto instFound = state->instances.find(instance);
+               PFN_vkCreateXcbSurfaceKHR create =
+                   instFound != state->instances.end()
+                       ? instFound->second.funcs.CreateXcbSurfaceKHR
+                       : nullptr;
+               if (!create)
+                 return VK_ERROR_INITIALIZATION_FAILED;
+               const VkResult result =
+                   create(instance, createInfo, allocator, surface);
                if (result == VK_SUCCESS)
-                 state->surfaces[*surface].xcbWindow = createInfo->window;
+                 state->surfaces[*surface] = SurfaceWindow{
+                     .xlibWindow = 0,
+                     .xcbWindow = createInfo->window,
+                     .instance = instance,
+                 };
                return result;
              })},
         {"vkDestroySurfaceKHR",
@@ -224,7 +338,11 @@ void initializeLayer() {
                  const VkAllocationCallbacks *allocator) {
                InstanceState *state = instanceState();
                if (state) {
-                 state->funcs.DestroySurfaceKHR(instance, surface, allocator);
+                 const auto instFound = state->instances.find(instance);
+                 if (instFound != state->instances.end() &&
+                     instFound->second.funcs.DestroySurfaceKHR)
+                   instFound->second.funcs.DestroySurfaceKHR(instance, surface,
+                                                             allocator);
                  state->surfaces.erase(surface);
                }
              })},
@@ -259,7 +377,8 @@ VkResult createInstance(const VkInstanceCreateInfo *info,
   PFN_vkGetInstanceProcAddr next =
       header->u.pLayerInfo->pfnNextGetInstanceProcAddr;
   header->u.pLayerInfo = header->u.pLayerInfo->pNext;
-  globalLayerInfo->nextGetInstanceProcAddr = next;
+  if (!globalLayerInfo->nextGetInstanceProcAddr)
+    globalLayerInfo->nextGetInstanceProcAddr = next;
 
   const auto createFunction = reinterpret_cast<PFN_vkCreateInstance>(
       next(VK_NULL_HANDLE, "vkCreateInstance"));
@@ -280,7 +399,13 @@ VkResult createInstance(const VkInstanceCreateInfo *info,
                                         : VK_API_VERSION_1_0;
 
   try {
-    globalInstanceState->funcs = loadInstanceFuncs(next, *instance);
+    InstanceData instData{
+        .handle = *instance,
+        .nextGetInstanceProcAddr = next,
+        .funcs = loadInstanceFuncs(next, *instance),
+        .apiVersion = apiVersion,
+    };
+    globalInstanceState->instances.emplace(*instance, std::move(instData));
   } catch (const std::exception &error) {
     log(std::string("instance initialization failed: ") + error.what());
     const auto rollback = reinterpret_cast<PFN_vkDestroyInstance>(
@@ -289,8 +414,6 @@ VkResult createInstance(const VkInstanceCreateInfo *info,
       rollback(*instance, allocator);
     return VK_ERROR_INITIALIZATION_FAILED;
   }
-  globalInstanceState->apiVersion = apiVersion;
-  globalInstanceState->handles.push_back(*instance);
   log("vulkan instance created: api=" +
       std::to_string(VK_API_VERSION_MAJOR(apiVersion)) + "." +
       std::to_string(VK_API_VERSION_MINOR(apiVersion)) + "." +
@@ -303,23 +426,32 @@ void destroyInstance(const VkInstance instance,
   const std::lock_guard lock(stateMutex());
   if (!globalLayerInfo || !globalInstanceState)
     return;
-  auto &handles = globalInstanceState->handles;
-  const auto found = std::ranges::find(handles, instance);
-  if (found != handles.end())
-    handles.erase(found);
-  PFN_vkDestroyInstance destroy =
-      globalLayerInfo->nextGetInstanceProcAddr
-          ? reinterpret_cast<PFN_vkDestroyInstance>(
-                globalLayerInfo->nextGetInstanceProcAddr(instance,
-                                                         "vkDestroyInstance"))
-          : nullptr;
+  auto &instances = globalInstanceState->instances;
+  const auto found = instances.find(instance);
+  PFN_vkDestroyInstance destroy = nullptr;
+  if (found != instances.end() && found->second.nextGetInstanceProcAddr) {
+    destroy = reinterpret_cast<PFN_vkDestroyInstance>(
+        found->second.nextGetInstanceProcAddr(instance, "vkDestroyInstance"));
+  } else if (globalLayerInfo->nextGetInstanceProcAddr) {
+    destroy = reinterpret_cast<PFN_vkDestroyInstance>(
+        globalLayerInfo->nextGetInstanceProcAddr(instance,
+                                                 "vkDestroyInstance"));
+  }
+  std::erase_if(
+      globalInstanceState->physicalToInstance,
+      [instance](const auto &pair) { return pair.second == instance; });
+  if (found != instances.end())
+    instances.erase(found);
   if (destroy)
     destroy(instance, allocator);
-  if (handles.empty()) {
+  if (instances.empty()) {
     inputShutdown();
     globalInstanceState.reset();
     globalLayerInfo.reset();
     log("vulkan instance destroyed");
+  } else if (globalLayerInfo && !instances.empty()) {
+    globalLayerInfo->nextGetInstanceProcAddr =
+        instances.begin()->second.nextGetInstanceProcAddr;
   }
 }
 
@@ -341,6 +473,8 @@ VkResult createDevice(const VkPhysicalDevice physical,
   if (!header || !header->u.pLayerInfo ||
       !header->u.pLayerInfo->pfnNextGetDeviceProcAddr)
     return VK_ERROR_INITIALIZATION_FAILED;
+  PFN_vkGetInstanceProcAddr nextInstance =
+      header->u.pLayerInfo->pfnNextGetInstanceProcAddr;
   PFN_vkGetDeviceProcAddr nextDevice =
       header->u.pLayerInfo->pfnNextGetDeviceProcAddr;
   header->u.pLayerInfo = header->u.pLayerInfo->pNext;
@@ -356,11 +490,33 @@ VkResult createDevice(const VkPhysicalDevice physical,
   if (loaderHeader)
     setLoaderData = loaderHeader->u.pfnSetDeviceLoaderData;
 
+  const InstanceData *instData = nullptr;
+  const auto physFound = globalInstanceState->physicalToInstance.find(physical);
+  if (physFound != globalInstanceState->physicalToInstance.end()) {
+    const auto instFound =
+        globalInstanceState->instances.find(physFound->second);
+    if (instFound != globalInstanceState->instances.end())
+      instData = &instFound->second;
+  }
+  if (!instData && nextInstance) {
+    for (const auto &[handle, inst] : globalInstanceState->instances) {
+      if (inst.nextGetInstanceProcAddr == nextInstance) {
+        instData = &inst;
+        break;
+      }
+    }
+  }
+  if (!instData && !globalInstanceState->instances.empty()) {
+    instData = &globalInstanceState->instances.begin()->second;
+  }
+  if (!instData)
+    return VK_ERROR_INITIALIZATION_FAILED;
+
   auto gpu = std::make_unique<Gpu>();
-  gpu->instance = globalInstanceState->handles.front();
+  gpu->instance = instData->handle;
   gpu->physical = physical;
-  gpu->apiVersion = globalInstanceState->apiVersion;
-  gpu->ifn = globalInstanceState->funcs;
+  gpu->apiVersion = instData->apiVersion;
+  gpu->ifn = instData->funcs;
   gpu->ifn.GetDeviceProcAddr = nextDevice;
   gpu->setLoaderData = setLoaderData;
   gpu->ifn.GetPhysicalDeviceMemoryProperties(physical, &gpu->memoryProps);
@@ -384,20 +540,23 @@ VkResult createDevice(const VkPhysicalDevice physical,
   VkPhysicalDeviceVulkan12Features chained12{};
   VkPhysicalDeviceFeatures2 chainedFeatures{};
   VkPhysicalDeviceFeatures chainedEnabled{};
-  if (config().enabled) {
-    if (gpu->apiVersion < VK_API_VERSION_1_2) {
-      reportError("vulkan 1.2 or newer is required for frame "
-                  "generation");
-    } else if (!gpu->ifn.GetPhysicalDeviceFeatures2) {
-      reportError("vulkan 1.1 or newer is required for frame "
-                  "generation");
-    } else {
-      try {
-        mutateDeviceFeatures(*gpu, newInfo, chained12, chainedFeatures,
-                             chainedEnabled);
-      } catch (const std::exception &error) {
-        reportError(error.what());
-      }
+  if (gpu->apiVersion < VK_API_VERSION_1_2) {
+    gpu->frameGenSupported = false;
+    gpu->unsupportedReason =
+        "vulkan 1.2 or newer is required for frame generation";
+  } else if (!gpu->ifn.GetPhysicalDeviceFeatures2) {
+    gpu->frameGenSupported = false;
+    gpu->unsupportedReason =
+        "vulkan 1.1 or newer is required for frame generation";
+  } else {
+    try {
+      mutateDeviceFeatures(*gpu, newInfo, chained12, chainedFeatures,
+                           chainedEnabled);
+      gpu->frameGenSupported = true;
+    } catch (const std::exception &error) {
+      gpu->frameGenSupported = false;
+      gpu->unsupportedReason = error.what();
+      newInfo = *info;
     }
   }
 
@@ -566,15 +725,24 @@ void destroyDevice(const VkDevice device,
     return;
   Gpu &gpu = *found->second;
   gpu.dfn.DeviceWaitIdle(device);
-  overlayShutdown();
+
+  if (globalInstanceState->overlayDevice == device)
+    overlayShutdown();
+
   std::vector<VkSwapchainKHR> owned;
   for (auto &[handle, state] : swapchainStates())
     if (state.device == device)
       owned.push_back(handle);
   for (const VkSwapchainKHR handle : owned)
     teardownSwapchain(handle);
-  globalInstanceState->pipelines.reset();
-  globalInstanceState->pipelineRevision = 0;
+
+  if (globalInstanceState->pipelineDevice == device) {
+    globalInstanceState->pipelines.reset();
+    globalInstanceState->afmfPipelines.reset();
+    globalInstanceState->pipelineDevice = VK_NULL_HANDLE;
+    globalInstanceState->pipelineRevision = 0;
+  }
+
   PFN_vkDestroyDevice destroy = nullptr;
   if (gpu.ifn.GetDeviceProcAddr)
     destroy = reinterpret_cast<PFN_vkDestroyDevice>(
@@ -597,7 +765,7 @@ PFN_vkVoidFunction getProcAddr(const std::string &name) {
     return nullptr;
   return found->second;
 }
-} // namespace
+}
 
 PFN_vkVoidFunction VKAPI_CALL globalGetProcAddr(VkInstance instance,
                                                 const char *name) {
@@ -606,7 +774,16 @@ PFN_vkVoidFunction VKAPI_CALL globalGetProcAddr(VkInstance instance,
   initializeLayer();
   if (const PFN_vkVoidFunction function = getProcAddr(name))
     return function;
-  if (!globalLayerInfo->nextGetInstanceProcAddr)
+  if (instance != VK_NULL_HANDLE) {
+    const std::lock_guard lock(stateMutex());
+    if (globalInstanceState) {
+      const auto found = globalInstanceState->instances.find(instance);
+      if (found != globalInstanceState->instances.end() &&
+          found->second.nextGetInstanceProcAddr)
+        return found->second.nextGetInstanceProcAddr(instance, name);
+    }
+  }
+  if (!globalLayerInfo || !globalLayerInfo->nextGetInstanceProcAddr)
     return nullptr;
   return globalLayerInfo->nextGetInstanceProcAddr(instance, name);
 }
@@ -628,7 +805,7 @@ PFN_vkVoidFunction VKAPI_CALL globalGetDeviceProcAddr(VkDevice device,
   return found->second->ifn.GetDeviceProcAddr(device, name);
 }
 
-} // namespace unifg
+}
 
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL
 vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *negotiate) {

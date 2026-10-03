@@ -161,6 +161,7 @@ ModelShaders loadModelShaders(const std::string &dll, const Model model);
 struct InstanceFuncs {
   PFN_vkDestroyInstance DestroyInstance;
   PFN_vkEnumeratePhysicalDevices EnumeratePhysicalDevices;
+  PFN_vkEnumeratePhysicalDeviceGroups EnumeratePhysicalDeviceGroups;
   PFN_vkGetPhysicalDeviceQueueFamilyProperties
       GetPhysicalDeviceQueueFamilyProperties;
   PFN_vkGetPhysicalDeviceProperties GetPhysicalDeviceProperties;
@@ -258,6 +259,8 @@ struct Gpu {
   VkCommandPool pool{VK_NULL_HANDLE};
   PFN_vkSetDeviceLoaderData setLoaderData{nullptr};
   std::vector<std::pair<uint32_t, uint32_t>> createdQueues;
+  bool frameGenSupported{false};
+  std::string unsupportedReason;
 
   ~Gpu();
 
@@ -606,6 +609,7 @@ struct SwapchainState {
 struct SurfaceWindow {
   unsigned long xlibWindow{0};
   uint32_t xcbWindow{0};
+  VkInstance instance{VK_NULL_HANDLE};
 };
 
 struct LayerInfo {
@@ -613,15 +617,22 @@ struct LayerInfo {
   PFN_vkGetInstanceProcAddr nextGetInstanceProcAddr{nullptr};
 };
 
-struct InstanceState {
-  std::vector<VkInstance> handles;
+struct InstanceData {
+  VkInstance handle{VK_NULL_HANDLE};
+  PFN_vkGetInstanceProcAddr nextGetInstanceProcAddr{nullptr};
   InstanceFuncs funcs{};
   uint32_t apiVersion{0};
+};
+
+struct InstanceState {
+  std::unordered_map<VkInstance, InstanceData> instances;
+  std::unordered_map<VkPhysicalDevice, VkInstance> physicalToInstance;
   std::unordered_map<VkDevice, std::unique_ptr<Gpu>> devices;
   std::unordered_map<VkSurfaceKHR, SurfaceWindow> surfaces;
   bool inputInitialized{false};
   bool overlayInitialized{false};
   VkDevice overlayDevice{VK_NULL_HANDLE};
+  VkDevice pipelineDevice{VK_NULL_HANDLE};
   std::unique_ptr<ModelPipelines> pipelines;
   std::unique_ptr<AfmfPipelines> afmfPipelines;
   uint64_t pipelineRevision{0};
@@ -631,6 +642,12 @@ struct InstanceState {
 [[nodiscard]] InstanceState *instanceState();
 
 void initializeLayer();
+[[nodiscard]] VkResult
+enumeratePhysicalDevices(VkInstance instance, uint32_t *pPhysicalDeviceCount,
+                         VkPhysicalDevice *pPhysicalDevices);
+[[nodiscard]] VkResult enumeratePhysicalDeviceGroups(
+    VkInstance instance, uint32_t *pPhysicalDeviceGroupCount,
+    VkPhysicalDeviceGroupProperties *pPhysicalDeviceGroupProperties);
 [[nodiscard]] VkResult createInstance(const VkInstanceCreateInfo *info,
                                       const VkAllocationCallbacks *allocator,
                                       VkInstance *instance);
@@ -668,4 +685,4 @@ void inputShutdown();
 void inputSetWindow(const SurfaceWindow &window, VkExtent2D extent);
 [[nodiscard]] bool inputPoll(bool overlayOpen);
 
-} // namespace unifg
+}
