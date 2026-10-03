@@ -1,3 +1,4 @@
+#include "afmf.hpp"
 #include "unifg.hpp"
 
 #include <algorithm>
@@ -136,7 +137,7 @@ void mutateDeviceFeatures(const Gpu &gpu, VkDeviceCreateInfo &info,
     info.pNext = &chainedFeatures;
   }
 }
-}
+} // namespace
 
 LayerInfo *layerInfo() { return globalLayerInfo.get(); }
 
@@ -508,12 +509,16 @@ VkResult createDevice(const VkPhysicalDevice physical,
             nextDevice, *device, "vkEndCommandBuffer"),
         .CmdPipelineBarrier = deviceProc<PFN_vkCmdPipelineBarrier>(
             nextDevice, *device, "vkCmdPipelineBarrier"),
+        .CmdClearColorImage = deviceProc<PFN_vkCmdClearColorImage>(
+            nextDevice, *device, "vkCmdClearColorImage"),
         .CmdBlitImage = deviceProc<PFN_vkCmdBlitImage>(nextDevice, *device,
                                                        "vkCmdBlitImage"),
         .CmdBindPipeline = deviceProc<PFN_vkCmdBindPipeline>(
             nextDevice, *device, "vkCmdBindPipeline"),
         .CmdBindDescriptorSets = deviceProc<PFN_vkCmdBindDescriptorSets>(
             nextDevice, *device, "vkCmdBindDescriptorSets"),
+        .CmdPushConstants = deviceProc<PFN_vkCmdPushConstants>(
+            nextDevice, *device, "vkCmdPushConstants"),
         .CmdDispatch =
             deviceProc<PFN_vkCmdDispatch>(nextDevice, *device, "vkCmdDispatch"),
         .CmdBeginRenderPass = deviceProc<PFN_vkCmdBeginRenderPass>(
@@ -598,7 +603,7 @@ PFN_vkVoidFunction getProcAddr(const std::string &name) {
     return nullptr;
   return found->second;
 }
-}
+} // namespace
 
 PFN_vkVoidFunction VKAPI_CALL globalGetProcAddr(VkInstance instance,
                                                 const char *name) {
@@ -629,7 +634,7 @@ PFN_vkVoidFunction VKAPI_CALL globalGetDeviceProcAddr(VkDevice device,
   return found->second->ifn.GetDeviceProcAddr(device, name);
 }
 
-}
+} // namespace unifg
 
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL
 vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *negotiate) {

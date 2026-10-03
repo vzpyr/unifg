@@ -31,6 +31,12 @@ int multiplierValue{2};
 int modelIndex{0};
 int precisionIndex{0};
 float flowValue{0.8F};
+int afmfPerformanceModeIndex{0};
+int afmfSearchModeIndex{0};
+int afmfFastMotionIndex{0};
+int afmfStaticBlockSadValue{128};
+bool afmfGovernorValue{true};
+bool afmfHudDetectionValue{true};
 bool fieldValueLoaded{false};
 
 [[nodiscard]] double nowSeconds() {
@@ -96,7 +102,7 @@ void applyConfiguration(const bool pipelinesChanged) {
     reportError(error.what());
     return;
   }
-  if (config().enabled) {
+  if (config().enabled && isLsfgModel(config().model)) {
     try {
       validateModel(config().dll, config().precision);
     } catch (const Failure &error) {
@@ -117,8 +123,10 @@ void applyConfiguration(const bool pipelinesChanged) {
   log("configuration applied: enabled=" + std::string(enabled ? "on" : "off") +
       " multiplier=" + std::to_string(config().multiplier) +
       " flow=" + std::to_string(config().flow) + " model=" +
-      std::string(config().model == Model::Quality ? "quality"
-                                                   : "performance") +
+      std::string(config().model == Model::Afmf
+                      ? "afmf"
+                      : (config().model == Model::Quality ? "quality"
+                                                          : "performance")) +
       " precision=" +
       std::string(config().precision == Precision::Fp16 ? "fp16" : "fp32"));
 }
@@ -126,11 +134,10 @@ void applyConfiguration(const bool pipelinesChanged) {
 void buildMenu() {
   if (!menuOpen)
     return;
-  ImGui::SetNextWindowPos(
-      ImVec2(0.0F, 6.0F + ImGui::GetFontSize() + 6.0F),
-      ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowSize(ImVec2(340.0F, 340.0F), ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowSizeConstraints(ImVec2(340.0F, 340.0F),
+  ImGui::SetNextWindowPos(ImVec2(0.0F, 6.0F + ImGui::GetFontSize() + 6.0F),
+                          ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSize(ImVec2(470.0F, 375.0F), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(470.0F, 375.0F),
                                       ImVec2(FLT_MAX, FLT_MAX));
   const std::string title = "unifg | " + std::string(unifgVersion);
   if (!ImGui::Begin(title.c_str(), &menuOpen)) {
@@ -144,9 +151,26 @@ void buildMenu() {
   if (!fieldValueLoaded) {
     fieldValueLoaded = true;
     multiplierValue = static_cast<int>(config().multiplier);
-    modelIndex = config().model == Model::Performance ? 1 : 0;
+    modelIndex = config().model == Model::Afmf
+                     ? 2
+                     : (config().model == Model::Performance ? 1 : 0);
     precisionIndex = config().precision == Precision::Fp16 ? 1 : 0;
     flowValue = config().flow;
+    afmfPerformanceModeIndex =
+        config().afmfPerformanceMode == AfmfPerformanceMode::Performance
+            ? 2
+            : (config().afmfPerformanceMode == AfmfPerformanceMode::Quality
+                   ? 1
+                   : 0);
+    afmfSearchModeIndex =
+        config().afmfSearchMode == AfmfSearchMode::High
+            ? 2
+            : (config().afmfSearchMode == AfmfSearchMode::Standard ? 1 : 0);
+    afmfFastMotionIndex =
+        config().afmfFastMotion == AfmfFastMotion::Repeat ? 1 : 0;
+    afmfGovernorValue = config().afmfGovernor;
+    afmfStaticBlockSadValue = static_cast<int>(config().afmfStaticBlockSad);
+    afmfHudDetectionValue = config().afmfHudDetection;
   }
 
   bool pipelinesChanged = false;
@@ -162,41 +186,99 @@ void buildMenu() {
     config().fps = fps;
     applied = true;
   }
-  bool debugFlow = config().debugFlow;
-  if (ImGui::Checkbox("debug motion flow", &debugFlow)) {
-    config().debugFlow = debugFlow;
-    saveConfig();
-  }
-  static_cast<void>(ImGui::SliderInt("multiplier", &multiplierValue, 2, 5));
-  if (ImGui::IsItemDeactivatedAfterEdit()) {
-    config().multiplier = static_cast<size_t>(multiplierValue);
-    applied = true;
-  }
-  static_cast<void>(
-      ImGui::SliderFloat("flow", &flowValue, 0.25F, 1.0F, "%.2f"));
-  if (ImGui::IsItemDeactivatedAfterEdit()) {
-    config().flow = flowValue;
-    applied = true;
-  }
-  constexpr const char *models[]{"quality", "performance"};
-  if (ImGui::Combo("model", &modelIndex, models, 2)) {
-    config().model = modelIndex == 1 ? Model::Performance : Model::Quality;
+
+  constexpr const char *models[]{"lsfg quality", "lsfg performance", "afmf"};
+  if (ImGui::Combo("model", &modelIndex, models, 3)) {
+    if (modelIndex == 2)
+      config().model = Model::Afmf;
+    else if (modelIndex == 1)
+      config().model = Model::Performance;
+    else
+      config().model = Model::Quality;
     pipelinesChanged = true;
     applied = true;
   }
-  constexpr const char *precisions[]{"fp32", "fp16"};
-  if (ImGui::Combo("precision", &precisionIndex, precisions, 2)) {
-    config().precision =
-        precisionIndex == 1 ? Precision::Fp16 : Precision::Fp32;
-    pipelinesChanged = true;
-    applied = true;
+
+  if (isLsfgModel(config().model)) {
+    bool debugFlow = config().debugFlow;
+    if (ImGui::Checkbox("debug motion flow", &debugFlow)) {
+      config().debugFlow = debugFlow;
+      saveConfig();
+    }
+    static_cast<void>(ImGui::SliderInt("multiplier", &multiplierValue, 2, 5));
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+      config().multiplier = static_cast<size_t>(multiplierValue);
+      applied = true;
+    }
+    static_cast<void>(
+        ImGui::SliderFloat("flow", &flowValue, 0.25F, 1.0F, "%.2f"));
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+      config().flow = flowValue;
+      applied = true;
+    }
+    constexpr const char *precisions[]{"fp32", "fp16"};
+    if (ImGui::Combo("precision", &precisionIndex, precisions, 2)) {
+      config().precision =
+          precisionIndex == 1 ? Precision::Fp16 : Precision::Fp32;
+      pipelinesChanged = true;
+      applied = true;
+    }
+    static_cast<void>(ImGui::InputText("dll", dllBuffer, sizeof(dllBuffer)));
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+      config().dll = dllBuffer;
+      pipelinesChanged = true;
+      applied = true;
+    }
+  } else if (isAfmfModel(config().model)) {
+    constexpr const char *perfModes[]{"auto", "quality", "performance"};
+    if (ImGui::Combo("performance mode", &afmfPerformanceModeIndex, perfModes,
+                     3)) {
+      if (afmfPerformanceModeIndex == 2)
+        config().afmfPerformanceMode = AfmfPerformanceMode::Performance;
+      else if (afmfPerformanceModeIndex == 1)
+        config().afmfPerformanceMode = AfmfPerformanceMode::Quality;
+      else
+        config().afmfPerformanceMode = AfmfPerformanceMode::Auto;
+      pipelinesChanged = true;
+      applied = true;
+    }
+    constexpr const char *searchModes[]{"auto", "standard", "high"};
+    if (ImGui::Combo("search mode", &afmfSearchModeIndex, searchModes, 3)) {
+      if (afmfSearchModeIndex == 2)
+        config().afmfSearchMode = AfmfSearchMode::High;
+      else if (afmfSearchModeIndex == 1)
+        config().afmfSearchMode = AfmfSearchMode::Standard;
+      else
+        config().afmfSearchMode = AfmfSearchMode::Auto;
+      pipelinesChanged = true;
+      applied = true;
+    }
+    constexpr const char *motionResponses[]{"blend", "repeat"};
+    if (ImGui::Combo("fast motion response", &afmfFastMotionIndex,
+                     motionResponses, 2)) {
+      config().afmfFastMotion = afmfFastMotionIndex == 1
+                                    ? AfmfFastMotion::Repeat
+                                    : AfmfFastMotion::Blend;
+      applied = true;
+    }
+    if (ImGui::Checkbox("governor", &afmfGovernorValue)) {
+      config().afmfGovernor = afmfGovernorValue;
+      applied = true;
+    }
+    if (ImGui::Checkbox("hud detection", &afmfHudDetectionValue)) {
+      config().afmfHudDetection = afmfHudDetectionValue;
+      applied = true;
+    }
+    static_cast<void>(
+        ImGui::SliderInt("static block sad", &afmfStaticBlockSadValue, 0, 512));
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+      config().afmfStaticBlockSad =
+          static_cast<uint32_t>(afmfStaticBlockSadValue);
+      pipelinesChanged = true;
+      applied = true;
+    }
   }
-  static_cast<void>(ImGui::InputText("dll", dllBuffer, sizeof(dllBuffer)));
-  if (ImGui::IsItemDeactivatedAfterEdit()) {
-    config().dll = dllBuffer;
-    pipelinesChanged = true;
-    applied = true;
-  }
+
   if (applied)
     applyConfiguration(pipelinesChanged);
 
@@ -208,7 +290,7 @@ void buildMenu() {
     ImGui::TextUnformatted(statusLine().c_str());
   ImGui::End();
 }
-}
+} // namespace
 
 void overlayInitialize(const Gpu &gpu, SwapchainState &state) {
   InstanceState *instance = instanceState();
@@ -232,9 +314,9 @@ void overlayInitialize(const Gpu &gpu, SwapchainState &state) {
 
     ImFontConfig fontConfig{};
     fontConfig.FontDataOwnedByAtlas = false;
-    io.Fonts->AddFontFromMemoryTTF(
-        const_cast<uint8_t *>(stackSansTextTtf),
-        static_cast<int>(sizeof(stackSansTextTtf)), 16.0F, &fontConfig);
+    io.Fonts->AddFontFromMemoryTTF(const_cast<uint8_t *>(stackSansTextTtf),
+                                   static_cast<int>(sizeof(stackSansTextTtf)),
+                                   16.0F, &fontConfig);
 
     ImGuiStyle &style = ImGui::GetStyle();
     style.WindowRounding = 8.0F;
@@ -503,4 +585,4 @@ void overlayRecord(const Gpu &gpu, SwapchainState &state,
   gpu.dfn.CmdEndRenderPass(commandBuffer);
 }
 
-}
+} // namespace unifg

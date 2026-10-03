@@ -1,3 +1,4 @@
+#include "afmf.hpp"
 #include "unifg.hpp"
 
 #include <algorithm>
@@ -255,7 +256,7 @@ void destroyOverlayTargets(const Gpu &gpu, SwapchainState &state) {
                               VK_NULL_HANDLE);
   state.overlay = OverlayTargets{};
 }
-}
+} // namespace
 
 std::unordered_map<VkSwapchainKHR, SwapchainState> &swapchainStates() {
   return states;
@@ -302,26 +303,53 @@ void initializeSwapchainState(Gpu &gpu, SwapchainState &state,
     InstanceState *instance = instanceState();
     if (!instance)
       throw Failure("vulkan instance state is unavailable");
-    if (!instance->pipelines ||
-        instance->pipelineRevision != configRevision()) {
-      gpu.dfn.DeviceWaitIdle(gpu.device);
-      for (auto &[handle, other] : states)
-        if (&other != &state)
-          other.context.reset();
-      instance->pipelines.reset();
-      const ModelShaders shaders =
-          loadModelShaders(config().dll, config().model, config().precision);
-      instance->pipelines = buildModelPipelines(gpu, shaders);
-      instance->pipelineRevision = configRevision();
+    if (isAfmfModel(config().model)) {
+      if (!instance->afmfPipelines ||
+          instance->pipelineRevision != configRevision()) {
+        gpu.dfn.DeviceWaitIdle(gpu.device);
+        for (auto &[handle, other] : states)
+          if (&other != &state)
+            other.context.reset();
+        instance->pipelines.reset();
+        instance->afmfPipelines.reset();
+        instance->afmfPipelines =
+            buildAfmfPipelines(gpu, config().afmfStaticBlockSad);
+        instance->pipelineRevision = configRevision();
+      }
+    } else {
+      if (!instance->pipelines ||
+          instance->pipelineRevision != configRevision()) {
+        gpu.dfn.DeviceWaitIdle(gpu.device);
+        for (auto &[handle, other] : states)
+          if (&other != &state)
+            other.context.reset();
+        instance->afmfPipelines.reset();
+        instance->pipelines.reset();
+        const ModelShaders shaders =
+            loadModelShaders(config().dll, config().model, config().precision);
+        instance->pipelines = buildModelPipelines(gpu, shaders);
+        instance->pipelineRevision = configRevision();
+      }
     }
 
     if (state.context)
       return;
     const Encoding encoding = encodingFor(state.format);
-    state.context = std::make_unique<SwapContext>(
-        gpu, *instance->pipelines, state.extent, transportFormat(encoding),
-        config().multiplier - 1U, 1.0F / config().flow,
-        config().model == Model::Performance);
+    if (isAfmfModel(config().model)) {
+      auto impl =
+          createAfmfImpl(gpu, *instance->afmfPipelines, state.extent,
+                         transportFormat(encoding), config().multiplier - 1U,
+                         1.0F / config().flow);
+      state.context = std::make_unique<SwapContext>(gpu, std::move(impl),
+                                                    config().multiplier - 1U);
+    } else {
+      auto impl = createLsfgImpl(gpu, *instance->pipelines, state.extent,
+                                 transportFormat(encoding),
+                                 config().multiplier - 1U, 1.0F / config().flow,
+                                 config().model == Model::Performance);
+      state.context = std::make_unique<SwapContext>(gpu, std::move(impl),
+                                                    config().multiplier - 1U);
+    }
     const VkExtent2D flow = state.context->flowExtent();
     log("frame generation context created: extent=" +
         std::to_string(state.extent.width) + "x" +
@@ -330,8 +358,10 @@ void initializeSwapchainState(Gpu &gpu, SwapchainState &state,
         " flow=" + std::to_string(config().flow) +
         " flow_extent=" + std::to_string(flow.width) + "x" +
         std::to_string(flow.height) + " model=" +
-        std::string(config().model == Model::Quality ? "quality"
-                                                     : "performance"));
+        std::string(config().model == Model::Afmf
+                        ? "afmf"
+                        : (config().model == Model::Quality ? "quality"
+                                                            : "performance")));
   } catch (const std::exception &error) {
     state.context.reset();
     reportError(error.what());
@@ -469,4 +499,4 @@ void destroySwapchain(const VkDevice device, const VkSwapchainKHR swapchain,
   log("vkDestroySwapchainKHR reached without device state");
 }
 
-}
+} // namespace unifg

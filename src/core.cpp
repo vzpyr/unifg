@@ -239,15 +239,43 @@ void writeConfigUnlocked() {
     if (!stream.is_open())
       throw Failure("unable to write ~/.unifg.json");
     stream << "{\n"
-           << "  \"debugFlow\": "
-           << (activeConfig.debugFlow ? "true" : "false") << ",\n"
+           << "  \"afmfFastMotion\": \""
+           << (activeConfig.afmfFastMotion == AfmfFastMotion::Blend ? "blend"
+                                                                    : "repeat")
+           << "\",\n"
+           << "  \"afmfGovernor\": "
+           << (activeConfig.afmfGovernor ? "true" : "false") << ",\n"
+           << "  \"afmfHudDetection\": "
+           << (activeConfig.afmfHudDetection ? "true" : "false") << ",\n"
+           << "  \"afmfPerformanceMode\": \""
+           << (activeConfig.afmfPerformanceMode == AfmfPerformanceMode::Auto
+                   ? "auto"
+                   : (activeConfig.afmfPerformanceMode ==
+                              AfmfPerformanceMode::Quality
+                          ? "quality"
+                          : "performance"))
+           << "\",\n"
+           << "  \"afmfSearchMode\": \""
+           << (activeConfig.afmfSearchMode == AfmfSearchMode::Auto
+                   ? "auto"
+                   : (activeConfig.afmfSearchMode == AfmfSearchMode::Standard
+                          ? "standard"
+                          : "high"))
+           << "\",\n"
+           << "  \"afmfStaticBlockSad\": " << activeConfig.afmfStaticBlockSad
+           << ",\n"
+           << "  \"debugFlow\": " << (activeConfig.debugFlow ? "true" : "false")
+           << ",\n"
            << "  \"dll\": \"" << escapeJson(activeConfig.dll) << "\",\n"
            << "  \"enabled\": " << (activeConfig.enabled ? "true" : "false")
            << ",\n"
            << "  \"flow\": " << numberString(activeConfig.flow) << ",\n"
            << "  \"fps\": " << (activeConfig.fps ? "true" : "false") << ",\n"
            << "  \"model\": \""
-           << (activeConfig.model == Model::Quality ? "quality" : "performance")
+           << (activeConfig.model == Model::Afmf
+                   ? "afmf"
+                   : (activeConfig.model == Model::Quality ? "quality"
+                                                           : "performance"))
            << "\",\n"
            << "  \"multiplier\": " << activeConfig.multiplier << ",\n"
            << "  \"precision\": \""
@@ -261,7 +289,7 @@ void writeConfigUnlocked() {
   if (std::rename(temporary.c_str(), path.c_str()) != 0)
     throw Failure("unable to replace ~/.unifg.json");
 }
-}
+} // namespace
 
 void log(const std::string &message) {
   const std::lock_guard lock(logMutex);
@@ -290,11 +318,25 @@ void validateConfig() {
       activeConfig.flow > 1.0F)
     throw Failure("flow must be between 0.25 and 1.0");
   if (activeConfig.model != Model::Quality &&
-      activeConfig.model != Model::Performance)
-    throw Failure("model must be quality or performance");
+      activeConfig.model != Model::Performance &&
+      activeConfig.model != Model::Afmf)
+    throw Failure("model must be quality, performance, or afmf");
   if (activeConfig.precision != Precision::Fp32 &&
       activeConfig.precision != Precision::Fp16)
     throw Failure("precision must be fp32 or fp16");
+  if (activeConfig.afmfPerformanceMode != AfmfPerformanceMode::Auto &&
+      activeConfig.afmfPerformanceMode != AfmfPerformanceMode::Quality &&
+      activeConfig.afmfPerformanceMode != AfmfPerformanceMode::Performance)
+    throw Failure("afmfPerformanceMode must be auto, quality, or performance");
+  if (activeConfig.afmfSearchMode != AfmfSearchMode::Auto &&
+      activeConfig.afmfSearchMode != AfmfSearchMode::Standard &&
+      activeConfig.afmfSearchMode != AfmfSearchMode::High)
+    throw Failure("afmfSearchMode must be auto, standard, or high");
+  if (activeConfig.afmfFastMotion != AfmfFastMotion::Blend &&
+      activeConfig.afmfFastMotion != AfmfFastMotion::Repeat)
+    throw Failure("afmfFastMotion must be blend or repeat");
+  if (activeConfig.afmfStaticBlockSad > 1024)
+    throw Failure("afmfStaticBlockSad must be between 0 and 1024");
 }
 
 void loadConfig() {
@@ -315,6 +357,12 @@ void loadConfig() {
   Parser parser{.text = text};
   parser.expect('{');
   bool first = true;
+  bool afmfFastMotionSeen = false;
+  bool afmfGovernorSeen = false;
+  bool afmfHudDetectionSeen = false;
+  bool afmfPerformanceModeSeen = false;
+  bool afmfSearchModeSeen = false;
+  bool afmfStaticBlockSadSeen = false;
   bool debugFlowSeen = false;
   bool dllSeen = false;
   bool multiplierSeen = false;
@@ -331,7 +379,63 @@ void loadConfig() {
     first = false;
     const std::string key = parser.parseString();
     parser.expect(':');
-    if (key == "debugFlow") {
+    if (key == "afmfFastMotion") {
+      if (afmfFastMotionSeen)
+        parseError("duplicate key afmfFastMotion");
+      afmfFastMotionSeen = true;
+      const std::string value = parser.parseString();
+      if (value == "blend")
+        activeConfig.afmfFastMotion = AfmfFastMotion::Blend;
+      else if (value == "repeat")
+        activeConfig.afmfFastMotion = AfmfFastMotion::Repeat;
+      else
+        parseError("afmfFastMotion must be blend or repeat");
+    } else if (key == "afmfGovernor") {
+      if (afmfGovernorSeen)
+        parseError("duplicate key afmfGovernor");
+      afmfGovernorSeen = true;
+      activeConfig.afmfGovernor = parser.parseBool();
+    } else if (key == "afmfHudDetection") {
+      if (afmfHudDetectionSeen)
+        parseError("duplicate key afmfHudDetection");
+      afmfHudDetectionSeen = true;
+      activeConfig.afmfHudDetection = parser.parseBool();
+    } else if (key == "afmfPerformanceMode") {
+      if (afmfPerformanceModeSeen)
+        parseError("duplicate key afmfPerformanceMode");
+      afmfPerformanceModeSeen = true;
+      const std::string value = parser.parseString();
+      if (value == "auto")
+        activeConfig.afmfPerformanceMode = AfmfPerformanceMode::Auto;
+      else if (value == "quality")
+        activeConfig.afmfPerformanceMode = AfmfPerformanceMode::Quality;
+      else if (value == "performance")
+        activeConfig.afmfPerformanceMode = AfmfPerformanceMode::Performance;
+      else
+        parseError("afmfPerformanceMode must be auto, quality, or performance");
+    } else if (key == "afmfSearchMode") {
+      if (afmfSearchModeSeen)
+        parseError("duplicate key afmfSearchMode");
+      afmfSearchModeSeen = true;
+      const std::string value = parser.parseString();
+      if (value == "auto")
+        activeConfig.afmfSearchMode = AfmfSearchMode::Auto;
+      else if (value == "standard")
+        activeConfig.afmfSearchMode = AfmfSearchMode::Standard;
+      else if (value == "high")
+        activeConfig.afmfSearchMode = AfmfSearchMode::High;
+      else
+        parseError("afmfSearchMode must be auto, standard, or high");
+    } else if (key == "afmfStaticBlockSad") {
+      if (afmfStaticBlockSadSeen)
+        parseError("duplicate key afmfStaticBlockSad");
+      afmfStaticBlockSadSeen = true;
+      const double value = parser.parseNumber();
+      if (value < 0 || value > 1024 ||
+          value != static_cast<double>(static_cast<uint64_t>(value)))
+        parseError("afmfStaticBlockSad must be an integer between 0 and 1024");
+      activeConfig.afmfStaticBlockSad = static_cast<uint32_t>(value);
+    } else if (key == "debugFlow") {
       if (debugFlowSeen)
         parseError("duplicate key debugFlow");
       debugFlowSeen = true;
@@ -359,8 +463,10 @@ void loadConfig() {
         activeConfig.model = Model::Quality;
       else if (value == "performance")
         activeConfig.model = Model::Performance;
+      else if (value == "afmf")
+        activeConfig.model = Model::Afmf;
       else
-        parseError("model must be quality or performance");
+        parseError("model must be quality, performance, or afmf");
     } else if (key == "flow") {
       if (flowSeen)
         parseError("duplicate key flow");
@@ -397,6 +503,18 @@ void loadConfig() {
   if (!dllSeen || !multiplierSeen || !modelSeen || !flowSeen ||
       !precisionSeen || !enabledSeen)
     parseError("missing required key");
+  if (!afmfFastMotionSeen)
+    activeConfig.afmfFastMotion = AfmfFastMotion::Blend;
+  if (!afmfGovernorSeen)
+    activeConfig.afmfGovernor = true;
+  if (!afmfHudDetectionSeen)
+    activeConfig.afmfHudDetection = true;
+  if (!afmfPerformanceModeSeen)
+    activeConfig.afmfPerformanceMode = AfmfPerformanceMode::Auto;
+  if (!afmfSearchModeSeen)
+    activeConfig.afmfSearchMode = AfmfSearchMode::Auto;
+  if (!afmfStaticBlockSadSeen)
+    activeConfig.afmfStaticBlockSad = 128;
   if (!debugFlowSeen)
     activeConfig.debugFlow = false;
   if (!fpsSeen)
@@ -452,4 +570,4 @@ std::atomic<uint64_t> &configRevision() {
   return revision;
 }
 
-}
+} // namespace unifg

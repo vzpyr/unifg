@@ -78,7 +78,7 @@ presentOverlayOnly(Gpu &gpu, SwapchainState &state, const VkQueue queue,
   realPresentCount().fetch_add(1, std::memory_order_relaxed);
   return result;
 }
-}
+} // namespace
 
 VkResult presentFrames(const VkQueue queue, const VkPresentInfoKHR *info) {
   const std::lock_guard lock(stateMutex());
@@ -298,4 +298,4 @@ VkResult presentFrames(const VkQueue queue, const VkPresentInfoKHR *info) {
   }
 }
 
-}
+} // namespace unifg

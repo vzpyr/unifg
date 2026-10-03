@@ -207,20 +207,17 @@ struct ManagedShaderBuilder {
     std::vector<VkImageMemoryBarrier> barriers;
     barriers.reserve(this->sampledImages.size() + this->storageImages.size());
     for (const Image *const image : this->sampledImages)
-      barriers.push_back(barrier(image->handle(),
-                                 VK_ACCESS_SHADER_WRITE_BIT |
-                                     VK_ACCESS_SHADER_READ_BIT,
-                                 VK_ACCESS_SHADER_READ_BIT,
-                                 VK_IMAGE_LAYOUT_GENERAL,
-                                 VK_IMAGE_LAYOUT_GENERAL));
+      barriers.push_back(
+          barrier(image->handle(),
+                  VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
+                  VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                  VK_IMAGE_LAYOUT_GENERAL));
     for (const Image *const image : this->storageImages)
-      barriers.push_back(barrier(image->handle(),
-                                 VK_ACCESS_SHADER_WRITE_BIT |
-                                     VK_ACCESS_SHADER_READ_BIT,
-                                 VK_ACCESS_SHADER_WRITE_BIT |
-                                     VK_ACCESS_SHADER_READ_BIT,
-                                 VK_IMAGE_LAYOUT_GENERAL,
-                                 VK_IMAGE_LAYOUT_GENERAL));
+      barriers.push_back(
+          barrier(image->handle(),
+                  VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
+                  VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
+                  VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL));
     return ManagedShader{
         .shader = &shader,
         .barriers = std::move(barriers),
@@ -873,9 +870,9 @@ struct Pass {
   std::vector<Delta1> delta1;
   std::optional<Generate> generate;
 };
-}
+} // namespace
 
-struct SwapContext::Impl {
+struct LsfgImpl final : SwapContext::Impl {
   const Gpu *gpu{nullptr};
   Ctx ctx;
   std::pair<Image, Image> sourceImages;
@@ -894,10 +891,11 @@ struct SwapContext::Impl {
   Beta0 beta0;
   Beta1 beta1;
   std::vector<Pass> passes;
+  size_t framePhase{0};
 
-  Impl(const Gpu &gpu, const ModelPipelines &pipelines, const VkExtent2D extent,
-       const VkFormat transportFormat, const size_t count, const float flowArg,
-       const bool perf)
+  LsfgImpl(const Gpu &gpu, const ModelPipelines &pipelines,
+           const VkExtent2D extent, const VkFormat transportFormat,
+           const size_t count, const float flowArg, const bool perf)
       : gpu(&gpu), ctx(createCtx(gpu, pipelines, extent, transportFormat, count,
                                  flowArg, perf)),
         sourceImages{
@@ -1053,69 +1051,165 @@ struct SwapContext::Impl {
     commandBuffer.end(*this->gpu);
   }
 
-  size_t framePhase{0};
+  void scheduleFrames(SwapContext &context) override {
+    this->framePhase = context.frameIndex;
+    this->recordPrepass();
+    const CommandBuffer &prepass =
+        *this->prepassCommands.at(context.frameIndex % commandPhaseCount);
+    prepass.submit(*this->gpu, {}, this->syncSemaphore.handle(),
+                   context.timelineIndex, {}, this->prepassSemaphore.handle(),
+                   context.timelineIndex);
+
+    for (size_t index = 0; index < context.generatedCount; ++index) {
+      auto &recorded = this->computeCommands.at(index).at(context.frameIndex %
+                                                          commandPhaseCount);
+      if (!recorded) {
+        recorded.emplace(*this->gpu);
+        CommandBuffer &commandBuffer = *recorded;
+        commandBuffer.begin(*this->gpu);
+        const Pass &pass = this->passes.at(index);
+        for (size_t level = 0; level < 7; ++level) {
+          pass.gamma0.at(level).render(*this->gpu, commandBuffer,
+                                       context.frameIndex);
+          pass.gamma1.at(level).render(*this->gpu, commandBuffer);
+          if (level < 4)
+            continue;
+          pass.delta0.at(level - 4).render(*this->gpu, commandBuffer,
+                                           context.frameIndex);
+          pass.delta1.at(level - 4).render(*this->gpu, commandBuffer);
+        }
+        pass.generate->render(*this->gpu, commandBuffer, context.frameIndex);
+        commandBuffer.end(*this->gpu);
+      }
+      recorded->submit(*this->gpu, {}, this->prepassSemaphore.handle(),
+                       context.timelineIndex, {}, this->syncSemaphore.handle(),
+                       context.timelineIndex + 1U + index);
+    }
+  }
+
+  void scheduleFrameHistory(SwapContext &context) override {
+    this->framePhase = context.frameIndex;
+    this->recordPrepass();
+    const CommandBuffer &prepass =
+        *this->prepassCommands.at(context.frameIndex % commandPhaseCount);
+    prepass.submit(*this->gpu, {}, this->syncSemaphore.handle(),
+                   context.timelineIndex, {}, this->prepassSemaphore.handle(),
+                   context.timelineIndex, context.renderFence.handle());
+    context.renderFenceInFlight = true;
+  }
+
+  void
+  submitSource(SwapContext &context, const VkImage realImage,
+               const std::span<const VkSemaphore> waits,
+               const VkSemaphore ready, const uint64_t timelineValue,
+               const std::function<void(VkCommandBuffer)> &overlay) override {
+    Image &target = context.backendFrameIndex % 2 == 0
+                        ? this->sourceImages.first
+                        : this->sourceImages.second;
+    const std::array preBarriers{
+        barrier(realImage,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                    VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
+        barrier(target.handle(), VK_ACCESS_NONE, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
+    };
+    const std::array postBarriers{
+        barrier(realImage, VK_ACCESS_TRANSFER_READ_BIT,
+                VK_ACCESS_MEMORY_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR),
+        barrier(target.handle(), VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL),
+    };
+    CommandBuffer &commandBuffer = this->sourceCommand;
+    commandBuffer.begin(*this->gpu);
+    commandBuffer.blit(*this->gpu, preBarriers, realImage, target.handle(),
+                       this->ctx.sourceExtent, postBarriers);
+    overlay(commandBuffer.handle());
+    commandBuffer.end(*this->gpu);
+    commandBuffer.submit(*this->gpu, waits, VK_NULL_HANDLE, 0,
+                         std::array{ready}, this->syncSemaphore.handle(),
+                         timelineValue);
+    context.backendFrameIndex++;
+  }
+
+  void submitGenerated(
+      SwapContext &context, const size_t index, const VkImage swapImage,
+      const size_t framebufferIndex, const VkSemaphore acquire,
+      const VkSemaphore present, const VkSemaphore own,
+      const VkSemaphore previous, const uint64_t timelineWait,
+      const bool withFence,
+      const std::function<void(VkCommandBuffer)> &overlay) override {
+    const bool debug = config().debugFlow;
+    const Image &source = debug ? this->passes.at(index).gamma1.at(6).getImage()
+                                : this->destImages.at(index);
+    const VkExtent2D sourceExtent =
+        debug ? source.imageExtent() : this->ctx.sourceExtent;
+    const std::array preBarriers{
+        barrier(source.handle(),
+                VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
+        barrier(swapImage, VK_ACCESS_NONE, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
+    };
+    const std::array postBarriers{
+        barrier(source.handle(), VK_ACCESS_TRANSFER_READ_BIT,
+                VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL),
+        barrier(swapImage, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_ACCESS_MEMORY_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR),
+    };
+    CommandBuffer &commandBuffer = this->generatedCommands.at(index);
+    commandBuffer.begin(*this->gpu);
+    commandBuffer.blit(*this->gpu, preBarriers, source.handle(), swapImage,
+                       sourceExtent, this->ctx.sourceExtent, postBarriers);
+    static_cast<void>(framebufferIndex);
+    overlay(commandBuffer.handle());
+    commandBuffer.end(*this->gpu);
+
+    std::vector<VkSemaphore> waits{acquire};
+    if (previous != VK_NULL_HANDLE)
+      waits.push_back(previous);
+    const std::array<VkSemaphore, 2> signals{present, own};
+    commandBuffer.submit(*this->gpu, waits, this->syncSemaphore.handle(),
+                         timelineWait, signals, VK_NULL_HANDLE, 0,
+                         withFence ? context.renderFence.handle()
+                                   : VK_NULL_HANDLE);
+    if (withFence)
+      context.renderFenceInFlight = true;
+  }
+
+  [[nodiscard]] VkExtent2D flowExtent() const override {
+    return this->ctx.flowExtent;
+  }
 };
 
-SwapContext::SwapContext(const Gpu &gpu, const ModelPipelines &pipelines,
-                         const VkExtent2D extent,
-                         const VkFormat transportFormat,
-                         const size_t generatedFrames, const float flowArg,
-                         const bool perf)
-    : renderFence(gpu),
-      impl(std::make_unique<Impl>(gpu, pipelines, extent, transportFormat,
-                                  generatedFrames, flowArg, perf)) {
-  this->generatedCount = generatedFrames;
+std::unique_ptr<SwapContext::Impl>
+createLsfgImpl(const Gpu &gpu, const ModelPipelines &pipelines,
+               const VkExtent2D extent, const VkFormat transportFormat,
+               const size_t generatedFrames, const float flowArg,
+               const bool perf) {
+  return std::make_unique<LsfgImpl>(gpu, pipelines, extent, transportFormat,
+                                    generatedFrames, flowArg, perf);
+}
+
+SwapContext::SwapContext(const Gpu &gpu, std::unique_ptr<Impl> impl,
+                         const size_t generatedFrames)
+    : generatedCount(generatedFrames), renderFence(gpu), impl(std::move(impl)) {
 }
 
 SwapContext::~SwapContext() = default;
 
-void SwapContext::scheduleFrames() {
-  Impl &state = *this->impl;
-  state.framePhase = this->frameIndex;
-  state.recordPrepass();
-  const CommandBuffer &prepass =
-      *state.prepassCommands.at(this->frameIndex % commandPhaseCount);
-  prepass.submit(*state.gpu, {}, state.syncSemaphore.handle(),
-                 this->timelineIndex, {}, state.prepassSemaphore.handle(),
-                 this->timelineIndex);
-
-  for (size_t index = 0; index < this->generatedCount; ++index) {
-    auto &recorded = state.computeCommands.at(index).at(this->frameIndex %
-                                                        commandPhaseCount);
-    if (!recorded) {
-      recorded.emplace(*state.gpu);
-      CommandBuffer &commandBuffer = *recorded;
-      commandBuffer.begin(*state.gpu);
-      const Pass &pass = state.passes.at(index);
-      for (size_t level = 0; level < 7; ++level) {
-        pass.gamma0.at(level).render(*state.gpu, commandBuffer,
-                                     this->frameIndex);
-        pass.gamma1.at(level).render(*state.gpu, commandBuffer);
-        if (level < 4)
-          continue;
-        pass.delta0.at(level - 4).render(*state.gpu, commandBuffer,
-                                         this->frameIndex);
-        pass.delta1.at(level - 4).render(*state.gpu, commandBuffer);
-      }
-      pass.generate->render(*state.gpu, commandBuffer, this->frameIndex);
-      commandBuffer.end(*state.gpu);
-    }
-    recorded->submit(*state.gpu, {}, state.prepassSemaphore.handle(),
-                     this->timelineIndex, {}, state.syncSemaphore.handle(),
-                     this->timelineIndex + 1U + index);
-  }
-}
+void SwapContext::scheduleFrames() { this->impl->scheduleFrames(*this); }
 
 void SwapContext::scheduleFrameHistory() {
-  Impl &state = *this->impl;
-  state.framePhase = this->frameIndex;
-  state.recordPrepass();
-  const CommandBuffer &prepass =
-      *state.prepassCommands.at(this->frameIndex % commandPhaseCount);
-  prepass.submit(*state.gpu, {}, state.syncSemaphore.handle(),
-                 this->timelineIndex, {}, state.prepassSemaphore.handle(),
-                 this->timelineIndex, this->renderFence.handle());
-  this->renderFenceInFlight = true;
+  this->impl->scheduleFrameHistory(*this);
 }
 
 void SwapContext::endRound(const uint64_t timelineAdvance) {
@@ -1123,44 +1217,14 @@ void SwapContext::endRound(const uint64_t timelineAdvance) {
   this->frameIndex++;
 }
 
-VkExtent2D SwapContext::flowExtent() const {
-  return this->impl->ctx.flowExtent;
-}
+VkExtent2D SwapContext::flowExtent() const { return this->impl->flowExtent(); }
 
 void SwapContext::submitSource(
     const VkImage realImage, const std::span<const VkSemaphore> waits,
     const VkSemaphore ready, const uint64_t timelineValue,
     const std::function<void(VkCommandBuffer)> &overlay) {
-  Impl &state = *this->impl;
-  Image &target = this->backendFrameIndex % 2 == 0 ? state.sourceImages.first
-                                                   : state.sourceImages.second;
-  const std::array preBarriers{
-      barrier(realImage,
-              VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                  VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-              VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
-      barrier(target.handle(), VK_ACCESS_NONE, VK_ACCESS_TRANSFER_WRITE_BIT,
-              VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
-  };
-  const std::array postBarriers{
-      barrier(realImage, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT,
-              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-              VK_IMAGE_LAYOUT_PRESENT_SRC_KHR),
-      barrier(target.handle(), VK_ACCESS_TRANSFER_WRITE_BIT,
-              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-              VK_IMAGE_LAYOUT_GENERAL),
-  };
-  CommandBuffer &commandBuffer = state.sourceCommand;
-  commandBuffer.begin(*state.gpu);
-  commandBuffer.blit(*state.gpu, preBarriers, realImage, target.handle(),
-                     state.ctx.sourceExtent, postBarriers);
-  overlay(commandBuffer.handle());
-  commandBuffer.end(*state.gpu);
-  commandBuffer.submit(*state.gpu, waits, VK_NULL_HANDLE, 0, std::array{ready},
-                       state.syncSemaphore.handle(), timelineValue);
-  this->backendFrameIndex++;
+  this->impl->submitSource(*this, realImage, waits, ready, timelineValue,
+                           overlay);
 }
 
 void SwapContext::submitGenerated(
@@ -1168,46 +1232,9 @@ void SwapContext::submitGenerated(
     const VkSemaphore acquire, const VkSemaphore present, const VkSemaphore own,
     const VkSemaphore previous, const uint64_t timelineWait,
     const bool withFence, const std::function<void(VkCommandBuffer)> &overlay) {
-  Impl &state = *this->impl;
-  const bool debug = config().debugFlow;
-  const Image &source = debug ? state.passes.at(index).gamma1.at(6).getImage()
-                              : state.destImages.at(index);
-  const VkExtent2D sourceExtent =
-      debug ? source.imageExtent() : state.ctx.sourceExtent;
-  const std::array preBarriers{
-      barrier(source.handle(),
-              VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
-              VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
-              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
-      barrier(swapImage, VK_ACCESS_NONE, VK_ACCESS_TRANSFER_WRITE_BIT,
-              VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
-  };
-  const std::array postBarriers{
-      barrier(source.handle(), VK_ACCESS_TRANSFER_READ_BIT,
-              VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
-              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-              VK_IMAGE_LAYOUT_GENERAL),
-      barrier(swapImage, VK_ACCESS_TRANSFER_WRITE_BIT,
-              VK_ACCESS_MEMORY_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-              VK_IMAGE_LAYOUT_PRESENT_SRC_KHR),
-  };
-  CommandBuffer &commandBuffer = state.generatedCommands.at(index);
-  commandBuffer.begin(*state.gpu);
-  commandBuffer.blit(*state.gpu, preBarriers, source.handle(), swapImage,
-                     sourceExtent, state.ctx.sourceExtent, postBarriers);
-  static_cast<void>(framebufferIndex);
-  overlay(commandBuffer.handle());
-  commandBuffer.end(*state.gpu);
-
-  std::vector<VkSemaphore> waits{acquire};
-  if (previous != VK_NULL_HANDLE)
-    waits.push_back(previous);
-  const std::array<VkSemaphore, 2> signals{present, own};
-  commandBuffer.submit(*state.gpu, waits, state.syncSemaphore.handle(),
-                       timelineWait, signals, VK_NULL_HANDLE, 0,
-                       withFence ? this->renderFence.handle() : VK_NULL_HANDLE);
-  if (withFence)
-    this->renderFenceInFlight = true;
+  this->impl->submitGenerated(*this, index, swapImage, framebufferIndex,
+                              acquire, present, own, previous, timelineWait,
+                              withFence, overlay);
 }
 
-}
+} // namespace unifg

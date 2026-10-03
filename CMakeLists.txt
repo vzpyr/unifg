@@ -12,6 +12,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(unifg SHARED
     src/core.cpp
     src/dll.cpp
+    src/afmf.cpp
     src/backend.cpp
     src/chains.cpp
     src/layer.cpp

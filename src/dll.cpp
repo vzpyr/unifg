@@ -1165,7 +1165,7 @@ loadShader(const Archive &archive, const Table &table, const uint32_t logicalId,
   validateSpirv(spirv, contract, name, requireExact);
   return {.spirv = std::move(spirv), .contract = contract};
 }
-}
+} // namespace
 
 std::span<const ShaderSpec> shaderSpecs(const Model model) {
   return model == Model::Quality
@@ -1244,4 +1244,4 @@ ModelShaders loadModelShaders(const std::string &dll, const Model model,
   return shaders;
 }
 
-}
+} // namespace unifg

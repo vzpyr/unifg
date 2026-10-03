@@ -46,7 +46,16 @@ private:
 enum class Model : uint8_t {
   Quality,
   Performance,
+  Afmf,
 };
+
+[[nodiscard]] constexpr bool isLsfgModel(const Model model) noexcept {
+  return model == Model::Quality || model == Model::Performance;
+}
+
+[[nodiscard]] constexpr bool isAfmfModel(const Model model) noexcept {
+  return model == Model::Afmf;
+}
 
 enum class Precision : uint8_t {
   Fp32,
@@ -58,15 +67,38 @@ enum class Encoding : uint8_t {
   SdrHighPrecision,
 };
 
+enum class AfmfPerformanceMode : uint8_t {
+  Auto,
+  Quality,
+  Performance,
+};
+
+enum class AfmfSearchMode : uint8_t {
+  Auto,
+  Standard,
+  High,
+};
+
+enum class AfmfFastMotion : uint8_t {
+  Blend,
+  Repeat,
+};
+
 struct Config {
+  AfmfFastMotion afmfFastMotion{AfmfFastMotion::Blend};
+  bool afmfGovernor{true};
+  bool afmfHudDetection{true};
+  AfmfPerformanceMode afmfPerformanceMode{AfmfPerformanceMode::Auto};
+  AfmfSearchMode afmfSearchMode{AfmfSearchMode::Auto};
+  uint32_t afmfStaticBlockSad{128};
   bool debugFlow{false};
   std::string dll;
-  size_t multiplier{2};
-  Model model{Model::Quality};
+  bool enabled{false};
   float flow{0.8F};
   bool fps{true};
+  Model model{Model::Quality};
+  size_t multiplier{2};
   Precision precision{Precision::Fp32};
-  bool enabled{false};
 };
 
 enum class StatusKind : uint8_t {
@@ -198,9 +230,11 @@ struct DeviceFuncs {
   PFN_vkBeginCommandBuffer BeginCommandBuffer;
   PFN_vkEndCommandBuffer EndCommandBuffer;
   PFN_vkCmdPipelineBarrier CmdPipelineBarrier;
+  PFN_vkCmdClearColorImage CmdClearColorImage;
   PFN_vkCmdBlitImage CmdBlitImage;
   PFN_vkCmdBindPipeline CmdBindPipeline;
   PFN_vkCmdBindDescriptorSets CmdBindDescriptorSets;
+  PFN_vkCmdPushConstants CmdPushConstants;
   PFN_vkCmdDispatch CmdDispatch;
   PFN_vkCmdBeginRenderPass CmdBeginRenderPass;
   PFN_vkCmdEndRenderPass CmdEndRenderPass;
@@ -496,12 +530,29 @@ struct OverlayTargets {
   std::vector<VkFramebuffer> framebuffers;
 };
 
-struct SwapContext;
+struct AfmfPipelines;
 
 struct SwapContext {
-  explicit SwapContext(const Gpu &gpu, const ModelPipelines &pipelines,
-                       VkExtent2D extent, VkFormat transportFormat,
-                       size_t generatedFrames, float flowArg, bool perf);
+  struct Impl {
+    virtual ~Impl() = default;
+    virtual void scheduleFrames(SwapContext &context) = 0;
+    virtual void scheduleFrameHistory(SwapContext &context) = 0;
+    virtual void
+    submitSource(SwapContext &context, VkImage realImage,
+                 std::span<const VkSemaphore> waits, VkSemaphore ready,
+                 uint64_t timelineValue,
+                 const std::function<void(VkCommandBuffer)> &overlay) = 0;
+    virtual void
+    submitGenerated(SwapContext &context, size_t index, VkImage swapImage,
+                    size_t framebufferIndex, VkSemaphore acquire,
+                    VkSemaphore present, VkSemaphore own, VkSemaphore previous,
+                    uint64_t timelineWait, bool withFence,
+                    const std::function<void(VkCommandBuffer)> &overlay) = 0;
+    [[nodiscard]] virtual VkExtent2D flowExtent() const = 0;
+  };
+
+  explicit SwapContext(const Gpu &gpu, std::unique_ptr<Impl> impl,
+                       size_t generatedFrames);
   ~SwapContext();
   SwapContext(const SwapContext &) = delete;
   SwapContext &operator=(const SwapContext &) = delete;
@@ -528,9 +579,13 @@ struct SwapContext {
   Fence renderFence;
 
 private:
-  struct Impl;
   std::unique_ptr<Impl> impl;
 };
+
+[[nodiscard]] std::unique_ptr<SwapContext::Impl>
+createLsfgImpl(const Gpu &gpu, const ModelPipelines &pipelines,
+               VkExtent2D extent, VkFormat transportFormat,
+               size_t generatedFrames, float flowArg, bool perf);
 
 struct SwapchainState {
   VkSwapchainKHR handle{VK_NULL_HANDLE};
@@ -575,6 +630,7 @@ struct InstanceState {
   bool overlayInitialized{false};
   VkDevice overlayDevice{VK_NULL_HANDLE};
   std::unique_ptr<ModelPipelines> pipelines;
+  std::unique_ptr<AfmfPipelines> afmfPipelines;
   uint64_t pipelineRevision{0};
 };
 
@@ -619,4 +675,4 @@ void inputShutdown();
 void inputSetWindow(const SurfaceWindow &window, VkExtent2D extent);
 [[nodiscard]] bool inputPoll(bool overlayOpen);
 
-}
+} // namespace unifg

@@ -13,7 +13,7 @@ void check(const Gpu &gpu, const VkResult result, const char *function) {
   if (result != VK_SUCCESS)
     throw VkFailure(result, function);
 }
-}
+} // namespace
 
 struct ImageMemoryPool::Impl {
   struct Block {
@@ -261,7 +261,7 @@ namespace {
         "vkCreateImageView()");
   return handle;
 }
-}
+} // namespace
 
 Image::Image(const Gpu &gpu, const VkExtent2D extent, const VkFormat format,
              const VkImageUsageFlags usage, ImageMemoryPool *pool)
@@ -353,13 +353,15 @@ namespace {
 
 void copyToBuffer(const Gpu &gpu, const VkDeviceMemory memory, const void *data,
                   const size_t size) {
+  if (!data || size == 0)
+    return;
   void *mapped{nullptr};
   check(gpu, gpu.dfn.MapMemory(gpu.device, memory, 0, size, 0, &mapped),
         "vkMapMemory()");
   std::memcpy(mapped, data, size);
   gpu.dfn.UnmapMemory(gpu.device, memory);
 }
-}
+} // namespace
 
 Buffer::Buffer(const Gpu &gpu, const void *data, const size_t size,
                const VkBufferUsageFlags usage)
@@ -376,11 +378,10 @@ Buffer::Buffer(const Gpu &gpu, const void *data, const size_t size,
         .allocationSize = requirements.size,
         .memoryTypeIndex = memoryTypeIndex,
     };
-    check(
-        gpu,
-        gpu.dfn.AllocateMemory(gpu.device, &info, VK_NULL_HANDLE,
-                               &this->memory),
-        "vkAllocateMemory()");
+    check(gpu,
+          gpu.dfn.AllocateMemory(gpu.device, &info, VK_NULL_HANDLE,
+                                 &this->memory),
+          "vkAllocateMemory()");
     if (this->memory == VK_NULL_HANDLE)
       throw VkFailure(VK_ERROR_OUT_OF_DEVICE_MEMORY, "vkAllocateMemory()");
     check(gpu,
@@ -590,8 +591,8 @@ Shader::Shader(const Gpu &gpu, const std::vector<uint8_t> &code,
     };
     check(gpu,
           gpu.dfn.CreateDescriptorSetLayout(gpu.device, &setLayoutInfo,
-                                             VK_NULL_HANDLE,
-                                             &this->setLayoutHandle),
+                                            VK_NULL_HANDLE,
+                                            &this->setLayoutHandle),
           "vkCreateDescriptorSetLayout()");
 
     const VkPipelineLayoutCreateInfo pipelineLayoutInfo{
@@ -910,7 +911,7 @@ namespace {
   }
   return handle;
 }
-}
+} // namespace
 
 CommandBuffer::CommandBuffer(const Gpu &gpu)
     : gpu(&gpu), commandBuffer(allocateCommandBuffer(gpu)) {}
@@ -1158,4 +1159,4 @@ buildModelPipelines(const Gpu &gpu, const ModelShaders &shaders) {
   return pipeline;
 }
 
-}
+} // namespace unifg

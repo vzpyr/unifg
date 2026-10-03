@@ -178,7 +178,7 @@ void feedPointerFromQuery() {
     return;
   feedPointer(rootX, rootY);
 }
-}
+} // namespace
 
 void inputInitialize() {
   if (initialized)
@@ -320,4 +320,4 @@ void inputSetWindow(const SurfaceWindow &window, const VkExtent2D extent) {
   return toggle;
 }
 
-}
+} // namespace unifg
