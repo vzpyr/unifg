@@ -91,6 +91,7 @@ struct Config {
   bool enabled{false};
   float flow{0.8F};
   bool fps{true};
+  float minFps{0.0F};
   Model model{Model::Quality};
   size_t multiplier{2};
 };
@@ -685,4 +686,4 @@ void inputShutdown();
 void inputSetWindow(const SurfaceWindow &window, VkExtent2D extent);
 [[nodiscard]] bool inputPoll(bool overlayOpen);
 
-}
+} // namespace unifg

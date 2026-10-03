@@ -28,6 +28,7 @@ uint64_t fpsSampleGenerated{0};
 float displayedGameFps{0.0F};
 float displayedOutputFps{0.0F};
 int multiplierValue{2};
+float minFpsValue{0.0F};
 int modelIndex{0};
 float flowValue{0.8F};
 int afmfPerformanceModeIndex{0};
@@ -148,6 +149,7 @@ void buildMenu() {
   if (!fieldValueLoaded) {
     fieldValueLoaded = true;
     multiplierValue = static_cast<int>(config().multiplier);
+    minFpsValue = config().minFps;
     modelIndex = config().model == Model::Afmf
                      ? 2
                      : (config().model == Model::Performance ? 1 : 0);
@@ -180,6 +182,18 @@ void buildMenu() {
   bool fps = config().fps;
   if (ImGui::Checkbox("fps overlay", &fps)) {
     config().fps = fps;
+    applied = true;
+  }
+
+  const bool minFpsNegative = minFpsValue < 0.0F;
+  if (minFpsNegative)
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0F, 0.35F, 0.35F, 1.0F));
+  const bool minFpsEdited =
+      ImGui::InputFloat("min fps (0=\u221E)", &minFpsValue, 0.0F, 0.0F, "%.0f");
+  if (minFpsNegative)
+    ImGui::PopStyleColor();
+  if (minFpsEdited) {
+    config().minFps = minFpsValue;
     applied = true;
   }
 
@@ -279,7 +293,7 @@ void buildMenu() {
     ImGui::TextUnformatted(statusLine().c_str());
   ImGui::End();
 }
-}
+} // namespace
 
 void overlayInitialize(const Gpu &gpu, SwapchainState &state) {
   InstanceState *instance = instanceState();
@@ -509,9 +523,10 @@ void overlayBuildUi(const Gpu &gpu, SwapchainState &state) {
   ImGui::NewFrame();
 
   if (config().fps) {
-    const bool frameGenerationActive = state.provisioned && state.context &&
-                                       config().enabled &&
-                                       status().kind != StatusKind::Error;
+    const bool frameGenerationActive =
+        state.provisioned && state.context && config().enabled &&
+        status().kind != StatusKind::Error &&
+        (config().minFps <= 0.0F || displayedGameFps >= config().minFps);
     const std::string fps = fpsLine(frameGenerationActive);
     ImDrawList *drawList = ImGui::GetForegroundDrawList();
     constexpr ImVec2 pos(6.0F, 6.0F);
@@ -578,4 +593,4 @@ void overlayRecord(const Gpu &gpu, SwapchainState &state,
   gpu.dfn.CmdEndRenderPass(commandBuffer);
 }
 
-}
+} // namespace unifg

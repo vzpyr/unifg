@@ -138,9 +138,26 @@ VkResult presentFrames(const VkQueue queue, const VkPresentInfoKHR *info) {
       inputSetWindow(surface->second, state->extent);
     overlayBuildUi(*gpu, *state);
 
-    bool frameGenerationActive = state->provisioned && state->context &&
-                                 config().enabled &&
-                                 status().kind != StatusKind::Error;
+    static auto previousPresentStart = std::chrono::steady_clock::now();
+    static uint64_t smoothedFrameDurationNs = 16'666'666;
+    const auto presentStart = std::chrono::steady_clock::now();
+    const auto elapsedSinceLast = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            presentStart - previousPresentStart)
+            .count());
+    previousPresentStart = presentStart;
+    if (elapsedSinceLast >= 4'000'000 && elapsedSinceLast <= 100'000'000) {
+      smoothedFrameDurationNs =
+          (smoothedFrameDurationNs * 4 + elapsedSinceLast) / 5;
+    }
+    const double gameFps = 1.0e9 / static_cast<double>(smoothedFrameDurationNs);
+    const bool minFpsSatisfied =
+        config().minFps <= 0.0F ||
+        gameFps >= static_cast<double>(config().minFps);
+
+    bool frameGenerationActive =
+        state->provisioned && state->context && config().enabled &&
+        status().kind != StatusKind::Error && minFpsSatisfied;
     SwapContext *context = state->context.get();
     if (frameGenerationActive && context->renderFenceInFlight) {
       if (context->renderFence.wait(*gpu, fenceTimeoutNs)) {
@@ -181,18 +198,7 @@ VkResult presentFrames(const VkQueue queue, const VkPresentInfoKHR *info) {
       if (status().kind != StatusKind::On)
         setStatus(StatusKind::On);
 
-      static auto previousPresentStart = std::chrono::steady_clock::now();
-      static uint64_t smoothedFrameDurationNs = 16'666'666;
       const auto roundStart = std::chrono::steady_clock::now();
-      const auto elapsedSinceLast = static_cast<uint64_t>(
-          std::chrono::duration_cast<std::chrono::nanoseconds>(
-              roundStart - previousPresentStart)
-              .count());
-      previousPresentStart = roundStart;
-      if (elapsedSinceLast >= 4'000'000 && elapsedSinceLast <= 100'000'000) {
-        smoothedFrameDurationNs =
-            (smoothedFrameDurationNs * 4 + elapsedSinceLast) / 5;
-      }
       const size_t totalPresents = 1U + generatedFrames;
       const uint64_t sliceNs = smoothedFrameDurationNs / totalPresents;
 

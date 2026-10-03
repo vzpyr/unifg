@@ -271,6 +271,7 @@ void writeConfigUnlocked() {
            << ",\n"
            << "  \"flow\": " << numberString(activeConfig.flow) << ",\n"
            << "  \"fps\": " << (activeConfig.fps ? "true" : "false") << ",\n"
+           << "  \"minFps\": " << numberString(activeConfig.minFps) << ",\n"
            << "  \"model\": \""
            << (activeConfig.model == Model::Afmf
                    ? "afmf"
@@ -314,6 +315,8 @@ void validateConfig() {
   if (!std::isfinite(activeConfig.flow) || activeConfig.flow < 0.25F ||
       activeConfig.flow > 1.0F)
     throw Failure("flow must be between 0.25 and 1.0");
+  if (!std::isfinite(activeConfig.minFps) || activeConfig.minFps < 0.0F)
+    throw Failure("min fps must be positive");
   if (activeConfig.model != Model::Quality &&
       activeConfig.model != Model::Performance &&
       activeConfig.model != Model::Afmf)
@@ -364,6 +367,7 @@ void loadConfig() {
   bool flowSeen = false;
   bool enabledSeen = false;
   bool fpsSeen = false;
+  bool minFpsSeen = false;
   if (parser.consume('}'))
     parseError("empty configuration");
   while (true) {
@@ -470,6 +474,11 @@ void loadConfig() {
         parseError("duplicate key fps");
       fpsSeen = true;
       activeConfig.fps = parser.parseBool();
+    } else if (key == "minFps") {
+      if (minFpsSeen)
+        parseError("duplicate key minFps");
+      minFpsSeen = true;
+      activeConfig.minFps = static_cast<float>(parser.parseNumber());
     } else if (key == "enabled") {
       if (enabledSeen)
         parseError("duplicate key enabled");
@@ -500,6 +509,8 @@ void loadConfig() {
     activeConfig.debugFlow = false;
   if (!fpsSeen)
     activeConfig.fps = true;
+  if (!minFpsSeen)
+    activeConfig.minFps = 0.0F;
   try {
     validateConfig();
   } catch (const Failure &error) {

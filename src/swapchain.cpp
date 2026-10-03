@@ -256,7 +256,7 @@ void destroyOverlayTargets(const Gpu &gpu, SwapchainState &state) {
                               VK_NULL_HANDLE);
   state.overlay = OverlayTargets{};
 }
-}
+} // namespace
 
 std::unordered_map<VkSwapchainKHR, SwapchainState> &swapchainStates() {
   return states;
@@ -510,4 +510,4 @@ void destroySwapchain(const VkDevice device, const VkSwapchainKHR swapchain,
   log("vkDestroySwapchainKHR reached without device state");
 }
 
-}
+} // namespace unifg

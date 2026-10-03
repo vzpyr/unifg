@@ -135,7 +135,7 @@ void mutateDeviceFeatures(const Gpu &gpu, VkDeviceCreateInfo &info,
     info.pNext = &chainedFeatures;
   }
 }
-}
+} // namespace
 
 LayerInfo *layerInfo() { return globalLayerInfo.get(); }
 
@@ -765,7 +765,7 @@ PFN_vkVoidFunction getProcAddr(const std::string &name) {
     return nullptr;
   return found->second;
 }
-}
+} // namespace
 
 PFN_vkVoidFunction VKAPI_CALL globalGetProcAddr(VkInstance instance,
                                                 const char *name) {
@@ -805,7 +805,7 @@ PFN_vkVoidFunction VKAPI_CALL globalGetDeviceProcAddr(VkDevice device,
   return found->second->ifn.GetDeviceProcAddr(device, name);
 }
 
-}
+} // namespace unifg
 
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL
 vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *negotiate) {
