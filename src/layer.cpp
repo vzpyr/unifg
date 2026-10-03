@@ -144,7 +144,11 @@ InstanceState *instanceState() { return globalInstanceState.get(); }
 
 void initializeLayer() {
   std::call_once(initializeOnce, [] {
-    loadConfig();
+    try {
+      loadConfig();
+    } catch (const std::exception &error) {
+      fatal(error.what());
+    }
     auto info = std::make_unique<LayerInfo>();
     info->map = {
         {"vkCreateInstance", reinterpret_cast<PFN_vkVoidFunction>(
@@ -572,9 +576,15 @@ void destroyDevice(const VkDevice device,
     teardownSwapchain(handle);
   globalInstanceState->pipelines.reset();
   globalInstanceState->pipelineRevision = 0;
-  const PFN_vkDestroyDevice destroy = deviceProc<PFN_vkDestroyDevice>(
-      gpu.ifn.GetDeviceProcAddr, device, "vkDestroyDevice");
+  PFN_vkDestroyDevice destroy = nullptr;
+  if (gpu.ifn.GetDeviceProcAddr)
+    destroy = reinterpret_cast<PFN_vkDestroyDevice>(
+        gpu.ifn.GetDeviceProcAddr(device, "vkDestroyDevice"));
   globalInstanceState->devices.erase(found);
+  if (!destroy) {
+    log("vkDestroyDevice is unavailable; the device was not destroyed");
+    return;
+  }
   destroy(device, allocator);
   log("vulkan device destroyed");
 }

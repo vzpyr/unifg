@@ -230,8 +230,12 @@ namespace {
         "vkAllocateMemory()");
   if (handle == VK_NULL_HANDLE)
     throw VkFailure(VK_ERROR_OUT_OF_DEVICE_MEMORY, "vkAllocateMemory()");
-  check(gpu, gpu.dfn.BindImageMemory(gpu.device, image, handle, 0),
-        "vkBindImageMemory()");
+  const VkResult bindResult =
+      gpu.dfn.BindImageMemory(gpu.device, image, handle, 0);
+  if (bindResult != VK_SUCCESS) {
+    gpu.dfn.FreeMemory(gpu.device, handle, VK_NULL_HANDLE);
+    throw VkFailure(bindResult, "vkBindImageMemory()");
+  }
   return handle;
 }
 
@@ -263,14 +267,15 @@ Image::Image(const Gpu &gpu, const VkExtent2D extent, const VkFormat format,
              const VkImageUsageFlags usage, ImageMemoryPool *pool)
     : gpu(&gpu), extent(extent), format(format) {
   this->image = createImage(gpu, extent, format, usage);
-  if (pool) {
-    VkMemoryRequirements requirements{};
-    gpu.dfn.GetImageMemoryRequirements(gpu.device, this->image, &requirements);
-    this->pooledMemory = pool->bind(this->image, requirements);
-  } else {
-    this->memory = allocateImageMemory(gpu, this->image);
-  }
   try {
+    if (pool) {
+      VkMemoryRequirements requirements{};
+      gpu.dfn.GetImageMemoryRequirements(gpu.device, this->image,
+                                         &requirements);
+      this->pooledMemory = pool->bind(this->image, requirements);
+    } else {
+      this->memory = allocateImageMemory(gpu, this->image);
+    }
     this->view = createImageView(gpu, this->image, format);
   } catch (...) {
     if (this->memory != VK_NULL_HANDLE)
@@ -359,29 +364,32 @@ void copyToBuffer(const Gpu &gpu, const VkDeviceMemory memory, const void *data,
 Buffer::Buffer(const Gpu &gpu, const void *data, const size_t size,
                const VkBufferUsageFlags usage)
     : gpu(&gpu), buffer(createBuffer(gpu, size, usage)), size(size) {
-  VkMemoryRequirements requirements{};
-  gpu.dfn.GetBufferMemoryRequirements(gpu.device, this->buffer, &requirements);
-  const uint32_t memoryTypeIndex = gpu.findMemoryType(
-      requirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-  const VkMemoryAllocateInfo info{
-      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-      .allocationSize = requirements.size,
-      .memoryTypeIndex = memoryTypeIndex,
-  };
-  check(
-      gpu,
-      gpu.dfn.AllocateMemory(gpu.device, &info, VK_NULL_HANDLE, &this->memory),
-      "vkAllocateMemory()");
-  if (this->memory == VK_NULL_HANDLE)
-    throw VkFailure(VK_ERROR_OUT_OF_DEVICE_MEMORY, "vkAllocateMemory()");
   try {
+    VkMemoryRequirements requirements{};
+    gpu.dfn.GetBufferMemoryRequirements(gpu.device, this->buffer,
+                                        &requirements);
+    const uint32_t memoryTypeIndex = gpu.findMemoryType(
+        requirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    const VkMemoryAllocateInfo info{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize = requirements.size,
+        .memoryTypeIndex = memoryTypeIndex,
+    };
+    check(
+        gpu,
+        gpu.dfn.AllocateMemory(gpu.device, &info, VK_NULL_HANDLE,
+                               &this->memory),
+        "vkAllocateMemory()");
+    if (this->memory == VK_NULL_HANDLE)
+      throw VkFailure(VK_ERROR_OUT_OF_DEVICE_MEMORY, "vkAllocateMemory()");
     check(gpu,
           gpu.dfn.BindBufferMemory(gpu.device, this->buffer, this->memory, 0),
           "vkBindBufferMemory()");
     copyToBuffer(gpu, this->memory, data, size);
   } catch (...) {
-    gpu.dfn.FreeMemory(gpu.device, this->memory, VK_NULL_HANDLE);
+    if (this->memory != VK_NULL_HANDLE)
+      gpu.dfn.FreeMemory(gpu.device, this->memory, VK_NULL_HANDLE);
     gpu.dfn.DestroyBuffer(gpu.device, this->buffer, VK_NULL_HANDLE);
     this->buffer = VK_NULL_HANDLE;
     this->memory = VK_NULL_HANDLE;
@@ -543,81 +551,86 @@ Shader::Shader(const Gpu &gpu, const std::vector<uint8_t> &code,
         gpu.dfn.CreateShaderModule(gpu.device, &moduleInfo, VK_NULL_HANDLE,
                                    &module),
         "vkCreateShaderModule()");
+  try {
+    std::vector<VkDescriptorSetLayoutBinding> bindings;
+    bindings.reserve(contract.uniformBuffers + contract.samplers +
+                     contract.sampledImages + contract.storageImages);
+    for (size_t index = 0; index < contract.uniformBuffers; ++index)
+      bindings.push_back({
+          .binding = static_cast<uint32_t>(index),
+          .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+          .descriptorCount = 1,
+          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+      });
+    for (size_t index = 0; index < contract.samplers; ++index)
+      bindings.push_back({
+          .binding = static_cast<uint32_t>(index + 16U),
+          .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,
+          .descriptorCount = 1,
+          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+      });
+    for (size_t index = 0; index < contract.sampledImages; ++index)
+      bindings.push_back({
+          .binding = static_cast<uint32_t>(index + 32U),
+          .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+          .descriptorCount = 1,
+          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+      });
+    for (size_t index = 0; index < contract.storageImages; ++index)
+      bindings.push_back({
+          .binding = static_cast<uint32_t>(index + 48U),
+          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+          .descriptorCount = 1,
+          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+      });
+    const VkDescriptorSetLayoutCreateInfo setLayoutInfo{
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = static_cast<uint32_t>(bindings.size()),
+        .pBindings = bindings.data(),
+    };
+    check(gpu,
+          gpu.dfn.CreateDescriptorSetLayout(gpu.device, &setLayoutInfo,
+                                             VK_NULL_HANDLE,
+                                             &this->setLayoutHandle),
+          "vkCreateDescriptorSetLayout()");
 
-  std::vector<VkDescriptorSetLayoutBinding> bindings;
-  bindings.reserve(contract.uniformBuffers + contract.samplers +
-                   contract.sampledImages + contract.storageImages);
-  for (size_t index = 0; index < contract.uniformBuffers; ++index)
-    bindings.push_back({
-        .binding = static_cast<uint32_t>(index),
-        .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-        .descriptorCount = 1,
-        .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
-    });
-  for (size_t index = 0; index < contract.samplers; ++index)
-    bindings.push_back({
-        .binding = static_cast<uint32_t>(index + 16U),
-        .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,
-        .descriptorCount = 1,
-        .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
-    });
-  for (size_t index = 0; index < contract.sampledImages; ++index)
-    bindings.push_back({
-        .binding = static_cast<uint32_t>(index + 32U),
-        .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-        .descriptorCount = 1,
-        .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
-    });
-  for (size_t index = 0; index < contract.storageImages; ++index)
-    bindings.push_back({
-        .binding = static_cast<uint32_t>(index + 48U),
-        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-        .descriptorCount = 1,
-        .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
-    });
-  const VkDescriptorSetLayoutCreateInfo setLayoutInfo{
-      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-      .bindingCount = static_cast<uint32_t>(bindings.size()),
-      .pBindings = bindings.data(),
-  };
-  check(gpu,
-        gpu.dfn.CreateDescriptorSetLayout(
-            gpu.device, &setLayoutInfo, VK_NULL_HANDLE, &this->setLayoutHandle),
-        "vkCreateDescriptorSetLayout()");
+    const VkPipelineLayoutCreateInfo pipelineLayoutInfo{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1,
+        .pSetLayouts = &this->setLayoutHandle,
+    };
+    check(gpu,
+          gpu.dfn.CreatePipelineLayout(gpu.device, &pipelineLayoutInfo,
+                                       VK_NULL_HANDLE, &this->layout),
+          "vkCreatePipelineLayout()");
 
-  const VkPipelineLayoutCreateInfo pipelineLayoutInfo{
-      .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-      .setLayoutCount = 1,
-      .pSetLayouts = &this->setLayoutHandle,
-  };
-  check(gpu,
-        gpu.dfn.CreatePipelineLayout(gpu.device, &pipelineLayoutInfo,
-                                     VK_NULL_HANDLE, &this->layout),
-        "vkCreatePipelineLayout()");
-
-  const VkPipelineShaderStageCreateInfo stageInfo{
-      .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-      .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-      .module = module,
-      .pName = "main",
-  };
-  const VkComputePipelineCreateInfo pipelineInfo{
-      .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-      .stage = stageInfo,
-      .layout = this->layout,
-  };
-  const VkResult result = gpu.dfn.CreateComputePipelines(
-      gpu.device, VK_NULL_HANDLE, 1, &pipelineInfo, VK_NULL_HANDLE,
-      &this->pipelineHandle);
-  gpu.dfn.DestroyShaderModule(gpu.device, module, VK_NULL_HANDLE);
-  if (result != VK_SUCCESS) {
-    gpu.dfn.DestroyPipelineLayout(gpu.device, this->layout, VK_NULL_HANDLE);
-    gpu.dfn.DestroyDescriptorSetLayout(gpu.device, this->setLayoutHandle,
-                                       VK_NULL_HANDLE);
-    this->layout = VK_NULL_HANDLE;
-    this->setLayoutHandle = VK_NULL_HANDLE;
+    const VkPipelineShaderStageCreateInfo stageInfo{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+        .module = module,
+        .pName = "main",
+    };
+    const VkComputePipelineCreateInfo pipelineInfo{
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = stageInfo,
+        .layout = this->layout,
+    };
+    const VkResult result = gpu.dfn.CreateComputePipelines(
+        gpu.device, VK_NULL_HANDLE, 1, &pipelineInfo, VK_NULL_HANDLE,
+        &this->pipelineHandle);
+    gpu.dfn.DestroyShaderModule(gpu.device, module, VK_NULL_HANDLE);
+    module = VK_NULL_HANDLE;
+    check(gpu, result, "vkCreateComputePipelines()");
+  } catch (...) {
+    if (module != VK_NULL_HANDLE)
+      gpu.dfn.DestroyShaderModule(gpu.device, module, VK_NULL_HANDLE);
+    if (this->layout != VK_NULL_HANDLE)
+      gpu.dfn.DestroyPipelineLayout(gpu.device, this->layout, VK_NULL_HANDLE);
+    if (this->setLayoutHandle != VK_NULL_HANDLE)
+      gpu.dfn.DestroyDescriptorSetLayout(gpu.device, this->setLayoutHandle,
+                                         VK_NULL_HANDLE);
+    throw;
   }
-  check(gpu, result, "vkCreateComputePipelines()");
 }
 
 Shader::Shader(Shader &&other) noexcept

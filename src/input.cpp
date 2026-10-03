@@ -184,6 +184,9 @@ void inputInitialize() {
   if (initialized)
     return;
   initialized = true;
+  static const bool threadsReady = XInitThreads() != 0;
+  if (!threadsReady)
+    log("input: XInitThreads failed; x11 calls may race with the application");
   display = XOpenDisplay(nullptr);
   if (!display) {
     log("input unavailable: unable to open the x11 display");

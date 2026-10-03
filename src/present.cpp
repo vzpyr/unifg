@@ -94,6 +94,25 @@ VkResult presentFrames(const VkQueue queue, const VkPresentInfoKHR *info) {
 
     if (!state->initialized)
       initializeSwapchainState(*gpu, *state, queue);
+    if (state->realReady.empty() || state->overlayCommands.empty()) {
+      const VkPresentInfoKHR fallback{
+          .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+          .pNext = info->pNext,
+          .waitSemaphoreCount = info->waitSemaphoreCount,
+          .pWaitSemaphores = info->pWaitSemaphores,
+          .swapchainCount = 1,
+          .pSwapchains = &state->handle,
+          .pImageIndices = &info->pImageIndices[0],
+      };
+      VkResult fallbackResult = gpu->dfn.QueuePresentKHR(queue, &fallback);
+      if (!presentSucceeded(fallbackResult) &&
+          fallbackResult != VK_ERROR_OUT_OF_DATE_KHR)
+        throw VkFailure(fallbackResult, "vkQueuePresentKHR()");
+      fallbackResult = applyRecreation(fallbackResult);
+      if (info->pResults)
+        info->pResults[0] = fallbackResult;
+      return fallbackResult;
+    }
     const auto surface = instance->surfaces.find(state->surface);
     if (surface != instance->surfaces.end())
       inputSetWindow(surface->second, state->extent);
