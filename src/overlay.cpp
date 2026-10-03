@@ -29,7 +29,6 @@ float displayedGameFps{0.0F};
 float displayedOutputFps{0.0F};
 int multiplierValue{2};
 int modelIndex{0};
-int precisionIndex{0};
 float flowValue{0.8F};
 int afmfPerformanceModeIndex{0};
 int afmfSearchModeIndex{0};
@@ -104,7 +103,7 @@ void applyConfiguration(const bool pipelinesChanged) {
   }
   if (config().enabled && isLsfgModel(config().model)) {
     try {
-      validateModel(config().dll, config().precision);
+      validateModel(config().dll);
     } catch (const Failure &error) {
       saveConfig();
       if (pipelinesChanged)
@@ -126,9 +125,7 @@ void applyConfiguration(const bool pipelinesChanged) {
       std::string(config().model == Model::Afmf
                       ? "afmf"
                       : (config().model == Model::Quality ? "quality"
-                                                          : "performance")) +
-      " precision=" +
-      std::string(config().precision == Precision::Fp16 ? "fp16" : "fp32"));
+                                                          : "performance")));
 }
 
 void buildMenu() {
@@ -154,7 +151,6 @@ void buildMenu() {
     modelIndex = config().model == Model::Afmf
                      ? 2
                      : (config().model == Model::Performance ? 1 : 0);
-    precisionIndex = config().precision == Precision::Fp16 ? 1 : 0;
     flowValue = config().flow;
     afmfPerformanceModeIndex =
         config().afmfPerformanceMode == AfmfPerformanceMode::Performance
@@ -214,13 +210,6 @@ void buildMenu() {
         ImGui::SliderFloat("flow", &flowValue, 0.25F, 1.0F, "%.2f"));
     if (ImGui::IsItemDeactivatedAfterEdit()) {
       config().flow = flowValue;
-      applied = true;
-    }
-    constexpr const char *precisions[]{"fp32", "fp16"};
-    if (ImGui::Combo("precision", &precisionIndex, precisions, 2)) {
-      config().precision =
-          precisionIndex == 1 ? Precision::Fp16 : Precision::Fp32;
-      pipelinesChanged = true;
       applied = true;
     }
     static_cast<void>(ImGui::InputText("dll", dllBuffer, sizeof(dllBuffer)));

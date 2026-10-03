@@ -277,10 +277,7 @@ void writeConfigUnlocked() {
                    : (activeConfig.model == Model::Quality ? "quality"
                                                            : "performance"))
            << "\",\n"
-           << "  \"multiplier\": " << activeConfig.multiplier << ",\n"
-           << "  \"precision\": \""
-           << (activeConfig.precision == Precision::Fp32 ? "fp32" : "fp16")
-           << "\"\n"
+           << "  \"multiplier\": " << activeConfig.multiplier << "\n"
            << "}\n";
     stream.flush();
     if (!stream.good())
@@ -321,9 +318,6 @@ void validateConfig() {
       activeConfig.model != Model::Performance &&
       activeConfig.model != Model::Afmf)
     throw Failure("model must be quality, performance, or afmf");
-  if (activeConfig.precision != Precision::Fp32 &&
-      activeConfig.precision != Precision::Fp16)
-    throw Failure("precision must be fp32 or fp16");
   if (activeConfig.afmfPerformanceMode != AfmfPerformanceMode::Auto &&
       activeConfig.afmfPerformanceMode != AfmfPerformanceMode::Quality &&
       activeConfig.afmfPerformanceMode != AfmfPerformanceMode::Performance)
@@ -368,7 +362,6 @@ void loadConfig() {
   bool multiplierSeen = false;
   bool modelSeen = false;
   bool flowSeen = false;
-  bool precisionSeen = false;
   bool enabledSeen = false;
   bool fpsSeen = false;
   if (parser.consume('}'))
@@ -477,17 +470,6 @@ void loadConfig() {
         parseError("duplicate key fps");
       fpsSeen = true;
       activeConfig.fps = parser.parseBool();
-    } else if (key == "precision") {
-      if (precisionSeen)
-        parseError("duplicate key precision");
-      precisionSeen = true;
-      const std::string value = parser.parseString();
-      if (value == "fp32")
-        activeConfig.precision = Precision::Fp32;
-      else if (value == "fp16")
-        activeConfig.precision = Precision::Fp16;
-      else
-        parseError("precision must be fp32 or fp16");
     } else if (key == "enabled") {
       if (enabledSeen)
         parseError("duplicate key enabled");
@@ -500,8 +482,7 @@ void loadConfig() {
       break;
   }
   parser.expectEnd();
-  if (!dllSeen || !multiplierSeen || !modelSeen || !flowSeen ||
-      !precisionSeen || !enabledSeen)
+  if (!dllSeen || !multiplierSeen || !modelSeen || !flowSeen || !enabledSeen)
     parseError("missing required key");
   if (!afmfFastMotionSeen)
     activeConfig.afmfFastMotion = AfmfFastMotion::Blend;

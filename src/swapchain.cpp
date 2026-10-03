@@ -326,7 +326,7 @@ void initializeSwapchainState(Gpu &gpu, SwapchainState &state,
         instance->afmfPipelines.reset();
         instance->pipelines.reset();
         const ModelShaders shaders =
-            loadModelShaders(config().dll, config().model, config().precision);
+            loadModelShaders(config().dll, config().model);
         instance->pipelines = buildModelPipelines(gpu, shaders);
         instance->pipelineRevision = configRevision();
       }

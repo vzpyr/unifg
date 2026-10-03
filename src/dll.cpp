@@ -51,7 +51,6 @@ constexpr uint32_t fourccRdef = 0x46454452U;
 constexpr uint32_t sm50Reflection = 0x43530500U;
 constexpr int64_t performanceIdOffset = 23;
 constexpr uint32_t qualityAnchorLogical = 255U;
-constexpr int64_t canonicalSpirvFp16Offset = 49;
 constexpr int64_t canonicalSpirvFp32Offset = 98;
 constexpr int64_t canonicalDxbcOffset = 0;
 
@@ -1020,10 +1019,7 @@ void validateTable(const Archive &archive, const Table &table) {
 
 [[nodiscard]] std::optional<Table> attemptTable(const Archive &archive,
                                                 const int64_t offset,
-                                                const Container container,
-                                                const Precision precision) {
-  if (container == Container::Dxbc && precision == Precision::Fp16)
-    return std::nullopt;
+                                                const Container container) {
   const uint32_t anchor = static_cast<uint32_t>(qualityAnchorLogical + offset);
   const auto probe = archive.resources.find(anchor);
   if (probe == archive.resources.end())
@@ -1048,17 +1044,13 @@ void validateTable(const Archive &archive, const Table &table) {
   return Table{.offset = offset, .container = container};
 }
 
-[[nodiscard]] Table findTable(const Archive &archive,
-                              const Precision precision) {
-  std::vector<std::pair<int64_t, Container>> preferred;
-  if (precision == Precision::Fp16) {
-    preferred.emplace_back(canonicalSpirvFp16Offset, Container::Spirv);
-  } else {
-    preferred.emplace_back(canonicalSpirvFp32Offset, Container::Spirv);
-    preferred.emplace_back(canonicalDxbcOffset, Container::Dxbc);
-  }
+[[nodiscard]] Table findTable(const Archive &archive) {
+  const std::vector<std::pair<int64_t, Container>> preferred{
+      {canonicalSpirvFp32Offset, Container::Spirv},
+      {canonicalDxbcOffset, Container::Dxbc},
+  };
   for (const auto &[offset, container] : preferred) {
-    const auto found = attemptTable(archive, offset, container, precision);
+    const auto found = attemptTable(archive, offset, container);
     if (found)
       return *found;
   }
@@ -1084,7 +1076,7 @@ void validateTable(const Archive &archive, const Table &table) {
     const Container container = magic == spirvMagic   ? Container::Spirv
                                 : magic == fourccDxbc ? Container::Dxbc
                                                       : Container::Spirv;
-    const auto found = attemptTable(archive, offset, container, precision);
+    const auto found = attemptTable(archive, offset, container);
     if (!found)
       continue;
     if (unique && unique->offset != found->offset)
@@ -1092,12 +1084,9 @@ void validateTable(const Archive &archive, const Table &table) {
                     "resource tables");
     unique = found;
   }
-  if (!unique) {
-    throw Failure(precision == Precision::Fp16
-                      ? "the model dll has no fp16 LSFG shaders"
-                      : "the model dll does not contain a supported LSFG "
-                        "resource table");
-  }
+  if (!unique)
+    throw Failure(
+        "the model dll does not contain a supported LSFG resource table");
   return *unique;
 }
 
@@ -1173,19 +1162,18 @@ std::span<const ShaderSpec> shaderSpecs(const Model model) {
              : std::span<const ShaderSpec>{performanceSpecs};
 }
 
-void validateModel(const std::string &dll, const Precision precision) {
+void validateModel(const std::string &dll) {
   const auto archive = loadArchive(dll);
-  const Table table = findTable(*archive, precision);
+  const Table table = findTable(*archive);
   log("model dll inspected: container=" +
       std::string(table.container == Container::Spirv ? "spirv" : "dxbc") +
       " offset=" + std::to_string(table.offset) +
       " resources=" + std::to_string(archive->resources.size()));
 }
 
-ModelShaders loadModelShaders(const std::string &dll, const Model model,
-                              const Precision precision) {
+ModelShaders loadModelShaders(const std::string &dll, const Model model) {
   const auto archive = loadArchive(dll);
-  const Table table = findTable(*archive, precision);
+  const Table table = findTable(*archive);
   const bool patchedAll = table.container == Container::Dxbc;
   const bool requireExact = table.container == Container::Dxbc;
   const bool performance = model == Model::Performance;
@@ -1238,9 +1226,8 @@ ModelShaders loadModelShaders(const std::string &dll, const Model model,
   for (size_t index = 0; index < deltaLogical.size(); ++index)
     shaders.delta.at(index) = load(deltaLogical.at(index));
 
-  log("model shaders loaded: precision=" +
-      std::string(precision == Precision::Fp16 ? "fp16" : "fp32") +
-      " model=" + std::string(performance ? "performance" : "quality"));
+  log("model shaders loaded: model=" +
+      std::string(performance ? "performance" : "quality"));
   return shaders;
 }
 

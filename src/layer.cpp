@@ -78,8 +78,6 @@ void mutateDeviceFeatures(const Gpu &gpu, VkDeviceCreateInfo &info,
                           VkPhysicalDeviceFeatures &chainedEnabled) {
   if (gpu.apiVersion < VK_API_VERSION_1_2)
     return;
-  const bool wantFloat16 =
-      config().precision == Precision::Fp16 && gpu.shaderFloat16;
 
   VkPhysicalDeviceVulkan12Features supported12{
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
@@ -93,8 +91,6 @@ void mutateDeviceFeatures(const Gpu &gpu, VkDeviceCreateInfo &info,
     throw Failure("timeline semaphores are not supported");
   if (!gpu.extendedFormats)
     throw Failure("storage image extended formats are not supported");
-  if (wantFloat16 && supported12.shaderFloat16 != VK_TRUE)
-    throw Failure("fp16 is not supported by this gpu");
 
   VkPhysicalDeviceVulkan12Features *chain12 = nullptr;
   for (void *node = const_cast<void *>(info.pNext); node != nullptr;) {
@@ -112,8 +108,6 @@ void mutateDeviceFeatures(const Gpu &gpu, VkDeviceCreateInfo &info,
     chain12 = &chained12;
   }
   chain12->timelineSemaphore = VK_TRUE;
-  if (wantFloat16)
-    chain12->shaderFloat16 = VK_TRUE;
 
   VkPhysicalDeviceFeatures2 *chainFeatures = nullptr;
   for (void *node = const_cast<void *>(info.pNext); node != nullptr;) {

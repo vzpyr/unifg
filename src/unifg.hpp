@@ -57,11 +57,6 @@ enum class Model : uint8_t {
   return model == Model::Afmf;
 }
 
-enum class Precision : uint8_t {
-  Fp32,
-  Fp16,
-};
-
 enum class Encoding : uint8_t {
   Sdr8,
   SdrHighPrecision,
@@ -98,7 +93,6 @@ struct Config {
   bool fps{true};
   Model model{Model::Quality};
   size_t multiplier{2};
-  Precision precision{Precision::Fp32};
 };
 
 enum class StatusKind : uint8_t {
@@ -161,9 +155,8 @@ struct ModelShaders {
 };
 
 std::span<const ShaderSpec> shaderSpecs(const Model model);
-void validateModel(const std::string &dll, const Precision precision);
-ModelShaders loadModelShaders(const std::string &dll, const Model model,
-                              const Precision precision);
+void validateModel(const std::string &dll);
+ModelShaders loadModelShaders(const std::string &dll, const Model model);
 
 struct InstanceFuncs {
   PFN_vkDestroyInstance DestroyInstance;
