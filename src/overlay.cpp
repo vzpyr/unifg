@@ -134,11 +134,11 @@ void buildMenu() {
     return;
   ImGui::SetNextWindowPos(ImVec2(0.0F, 6.0F + ImGui::GetFontSize() + 6.0F),
                           ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowSize(ImVec2(470.0F, 375.0F), ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowSizeConstraints(ImVec2(470.0F, 375.0F),
-                                      ImVec2(FLT_MAX, FLT_MAX));
+  ImGui::SetNextWindowSizeConstraints(ImVec2(420.0F, -1.0F),
+                                      ImVec2(420.0F, -1.0F));
   const std::string title = "unifg | " + std::string(unifgVersion);
-  if (!ImGui::Begin(title.c_str(), &menuOpen)) {
+  if (!ImGui::Begin(title.c_str(), &menuOpen,
+                    ImGuiWindowFlags_AlwaysAutoResize)) {
     ImGui::End();
     return;
   }
