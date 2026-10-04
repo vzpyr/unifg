@@ -102,7 +102,7 @@ void applyConfiguration(const bool pipelinesChanged) {
     reportError(error.what());
     return;
   }
-  if (config().enabled && isLsfgModel(config().model)) {
+  if (config().frameGeneration && isLsfgModel(config().model)) {
     try {
       validateModel(config().dll);
     } catch (const Failure &error) {
@@ -118,9 +118,10 @@ void applyConfiguration(const bool pipelinesChanged) {
   if (pipelinesChanged)
     configRevision().fetch_add(1, std::memory_order_relaxed);
   recreationRequested().store(true, std::memory_order_relaxed);
-  const bool enabled = config().enabled;
-  setStatus(enabled ? StatusKind::On : StatusKind::Off);
-  log("configuration applied: enabled=" + std::string(enabled ? "on" : "off") +
+  const bool frameGeneration = config().frameGeneration;
+  setStatus(frameGeneration ? StatusKind::On : StatusKind::Off);
+  log("configuration applied: frameGeneration=" +
+      std::string(frameGeneration ? "on" : "off") +
       " multiplier=" + std::to_string(config().multiplier) +
       " flow=" + std::to_string(config().flow) + " model=" +
       std::string(config().model == Model::Afmf
@@ -174,14 +175,14 @@ void buildMenu() {
   bool pipelinesChanged = false;
   bool applied = false;
 
-  bool enabled = config().enabled;
-  if (ImGui::Checkbox("frame generation", &enabled)) {
-    config().enabled = enabled;
+  bool frameGeneration = config().frameGeneration;
+  if (ImGui::Checkbox("frame generation", &frameGeneration)) {
+    config().frameGeneration = frameGeneration;
     applied = true;
   }
-  bool fps = config().fps;
-  if (ImGui::Checkbox("fps overlay", &fps)) {
-    config().fps = fps;
+  bool fpsOverlay = config().fpsOverlay;
+  if (ImGui::Checkbox("fps overlay", &fpsOverlay)) {
+    config().fpsOverlay = fpsOverlay;
     applied = true;
   }
 
@@ -210,9 +211,9 @@ void buildMenu() {
   }
 
   if (isLsfgModel(config().model)) {
-    bool debugFlow = config().debugFlow;
-    if (ImGui::Checkbox("debug motion flow", &debugFlow)) {
-      config().debugFlow = debugFlow;
+    bool debugMotionFlow = config().debugMotionFlow;
+    if (ImGui::Checkbox("debug motion flow", &debugMotionFlow)) {
+      config().debugMotionFlow = debugMotionFlow;
       saveConfig();
     }
     static_cast<void>(ImGui::SliderInt("multiplier", &multiplierValue, 2, 5));
@@ -257,8 +258,7 @@ void buildMenu() {
       applied = true;
     }
     constexpr const char *motionResponses[]{"blend", "repeat"};
-    if (ImGui::Combo("fast motion response", &afmfFastMotionIndex,
-                     motionResponses, 2)) {
+    if (ImGui::Combo("fast motion", &afmfFastMotionIndex, motionResponses, 2)) {
       config().afmfFastMotion = afmfFastMotionIndex == 1
                                     ? AfmfFastMotion::Repeat
                                     : AfmfFastMotion::Blend;
@@ -522,9 +522,9 @@ void overlayBuildUi(const Gpu &gpu, SwapchainState &state) {
   ImGui_ImplVulkan_NewFrame();
   ImGui::NewFrame();
 
-  if (config().fps) {
+  if (config().fpsOverlay) {
     const bool frameGenerationActive =
-        state.provisioned && state.context && config().enabled &&
+        state.provisioned && state.context && config().frameGeneration &&
         status().kind != StatusKind::Error &&
         (config().minFps <= 0.0F || displayedGameFps >= config().minFps);
     const std::string fps = fpsLine(frameGenerationActive);

@@ -295,7 +295,7 @@ void initializeSwapchainState(Gpu &gpu, SwapchainState &state,
     createRings(gpu, state);
     overlayInitialize(gpu, state);
 
-    const bool contextReady = state.provisioned && config().enabled &&
+    const bool contextReady = state.provisioned && config().frameGeneration &&
                               status().kind != StatusKind::Error &&
                               gpu.frameGenSupported;
     if (!contextReady)
@@ -389,7 +389,7 @@ VkResult createSwapchain(const VkDevice device,
   bool formatSupported = true;
   std::string unsupportedReason;
   const bool frameGenerationRequested =
-      config().enabled && status().kind != StatusKind::Error;
+      config().frameGeneration && status().kind != StatusKind::Error;
   if (frameGenerationRequested) {
     if (!gpu.frameGenSupported) {
       formatSupported = false;

@@ -156,7 +156,7 @@ VkResult presentFrames(const VkQueue queue, const VkPresentInfoKHR *info) {
         gameFps >= static_cast<double>(config().minFps);
 
     bool frameGenerationActive =
-        state->provisioned && state->context && config().enabled &&
+        state->provisioned && state->context && config().frameGeneration &&
         status().kind != StatusKind::Error && minFpsSatisfied;
     SwapContext *context = state->context.get();
     if (frameGenerationActive && context->renderFenceInFlight) {

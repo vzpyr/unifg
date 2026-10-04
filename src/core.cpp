@@ -264,13 +264,14 @@ void writeConfigUnlocked() {
            << "\",\n"
            << "  \"afmfStaticBlockSad\": " << activeConfig.afmfStaticBlockSad
            << ",\n"
-           << "  \"debugFlow\": " << (activeConfig.debugFlow ? "true" : "false")
-           << ",\n"
+           << "  \"debugMotionFlow\": "
+           << (activeConfig.debugMotionFlow ? "true" : "false") << ",\n"
            << "  \"dll\": \"" << escapeJson(activeConfig.dll) << "\",\n"
-           << "  \"enabled\": " << (activeConfig.enabled ? "true" : "false")
-           << ",\n"
            << "  \"flow\": " << numberString(activeConfig.flow) << ",\n"
-           << "  \"fps\": " << (activeConfig.fps ? "true" : "false") << ",\n"
+           << "  \"fpsOverlay\": "
+           << (activeConfig.fpsOverlay ? "true" : "false") << ",\n"
+           << "  \"frameGeneration\": "
+           << (activeConfig.frameGeneration ? "true" : "false") << ",\n"
            << "  \"minFps\": " << numberString(activeConfig.minFps) << ",\n"
            << "  \"model\": \""
            << (activeConfig.model == Model::Afmf
@@ -360,13 +361,13 @@ void loadConfig() {
   bool afmfPerformanceModeSeen = false;
   bool afmfSearchModeSeen = false;
   bool afmfStaticBlockSadSeen = false;
-  bool debugFlowSeen = false;
+  bool debugMotionFlowSeen = false;
   bool dllSeen = false;
   bool multiplierSeen = false;
   bool modelSeen = false;
   bool flowSeen = false;
-  bool enabledSeen = false;
-  bool fpsSeen = false;
+  bool fpsOverlaySeen = false;
+  bool frameGenerationSeen = false;
   bool minFpsSeen = false;
   if (parser.consume('}'))
     parseError("empty configuration");
@@ -432,25 +433,36 @@ void loadConfig() {
           value != static_cast<double>(static_cast<uint64_t>(value)))
         parseError("afmfStaticBlockSad must be an integer between 0 and 1024");
       activeConfig.afmfStaticBlockSad = static_cast<uint32_t>(value);
-    } else if (key == "debugFlow") {
-      if (debugFlowSeen)
-        parseError("duplicate key debugFlow");
-      debugFlowSeen = true;
-      activeConfig.debugFlow = parser.parseBool();
+    } else if (key == "debugMotionFlow") {
+      if (debugMotionFlowSeen)
+        parseError("duplicate key debugMotionFlow");
+      debugMotionFlowSeen = true;
+      activeConfig.debugMotionFlow = parser.parseBool();
     } else if (key == "dll") {
       if (dllSeen)
         parseError("duplicate key dll");
       dllSeen = true;
       activeConfig.dll = parser.parseString();
-    } else if (key == "multiplier") {
-      if (multiplierSeen)
-        parseError("duplicate key multiplier");
-      multiplierSeen = true;
-      const double value = parser.parseNumber();
-      if (value < 0 || value > 1000 ||
-          value != static_cast<double>(static_cast<uint64_t>(value)))
-        parseError("multiplier must be an integer");
-      activeConfig.multiplier = static_cast<size_t>(value);
+    } else if (key == "flow") {
+      if (flowSeen)
+        parseError("duplicate key flow");
+      flowSeen = true;
+      activeConfig.flow = static_cast<float>(parser.parseNumber());
+    } else if (key == "fpsOverlay") {
+      if (fpsOverlaySeen)
+        parseError("duplicate key fpsOverlay");
+      fpsOverlaySeen = true;
+      activeConfig.fpsOverlay = parser.parseBool();
+    } else if (key == "frameGeneration") {
+      if (frameGenerationSeen)
+        parseError("duplicate key frameGeneration");
+      frameGenerationSeen = true;
+      activeConfig.frameGeneration = parser.parseBool();
+    } else if (key == "minFps") {
+      if (minFpsSeen)
+        parseError("duplicate key minFps");
+      minFpsSeen = true;
+      activeConfig.minFps = static_cast<float>(parser.parseNumber());
     } else if (key == "model") {
       if (modelSeen)
         parseError("duplicate key model");
@@ -464,26 +476,15 @@ void loadConfig() {
         activeConfig.model = Model::Afmf;
       else
         parseError("model must be quality, performance, or afmf");
-    } else if (key == "flow") {
-      if (flowSeen)
-        parseError("duplicate key flow");
-      flowSeen = true;
-      activeConfig.flow = static_cast<float>(parser.parseNumber());
-    } else if (key == "fps") {
-      if (fpsSeen)
-        parseError("duplicate key fps");
-      fpsSeen = true;
-      activeConfig.fps = parser.parseBool();
-    } else if (key == "minFps") {
-      if (minFpsSeen)
-        parseError("duplicate key minFps");
-      minFpsSeen = true;
-      activeConfig.minFps = static_cast<float>(parser.parseNumber());
-    } else if (key == "enabled") {
-      if (enabledSeen)
-        parseError("duplicate key enabled");
-      enabledSeen = true;
-      activeConfig.enabled = parser.parseBool();
+    } else if (key == "multiplier") {
+      if (multiplierSeen)
+        parseError("duplicate key multiplier");
+      multiplierSeen = true;
+      const double value = parser.parseNumber();
+      if (value < 0 || value > 1000 ||
+          value != static_cast<double>(static_cast<uint64_t>(value)))
+        parseError("multiplier must be an integer");
+      activeConfig.multiplier = static_cast<size_t>(value);
     } else {
       parseError("unknown key " + key);
     }
@@ -491,7 +492,8 @@ void loadConfig() {
       break;
   }
   parser.expectEnd();
-  if (!dllSeen || !multiplierSeen || !modelSeen || !flowSeen || !enabledSeen)
+  if (!dllSeen || !multiplierSeen || !modelSeen || !flowSeen ||
+      !frameGenerationSeen)
     parseError("missing required key");
   if (!afmfFastMotionSeen)
     activeConfig.afmfFastMotion = AfmfFastMotion::Blend;
@@ -505,10 +507,10 @@ void loadConfig() {
     activeConfig.afmfSearchMode = AfmfSearchMode::Auto;
   if (!afmfStaticBlockSadSeen)
     activeConfig.afmfStaticBlockSad = 128;
-  if (!debugFlowSeen)
-    activeConfig.debugFlow = false;
-  if (!fpsSeen)
-    activeConfig.fps = true;
+  if (!debugMotionFlowSeen)
+    activeConfig.debugMotionFlow = false;
+  if (!fpsOverlaySeen)
+    activeConfig.fpsOverlay = true;
   if (!minFpsSeen)
     activeConfig.minFps = 0.0F;
   try {

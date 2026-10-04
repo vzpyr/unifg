@@ -1143,7 +1143,7 @@ struct LsfgImpl final : SwapContext::Impl {
       const VkSemaphore previous, const uint64_t timelineWait,
       const bool withFence,
       const std::function<void(VkCommandBuffer)> &overlay) override {
-    const bool debug = config().debugFlow;
+    const bool debug = config().debugMotionFlow;
     const Image &source = debug ? this->passes.at(index).gamma1.at(6).getImage()
                                 : this->destImages.at(index);
     const VkExtent2D sourceExtent =

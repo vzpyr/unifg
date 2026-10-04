@@ -86,11 +86,11 @@ struct Config {
   AfmfPerformanceMode afmfPerformanceMode{AfmfPerformanceMode::Auto};
   AfmfSearchMode afmfSearchMode{AfmfSearchMode::Auto};
   uint32_t afmfStaticBlockSad{128};
-  bool debugFlow{false};
+  bool debugMotionFlow{false};
   std::string dll;
-  bool enabled{false};
   float flow{0.8F};
-  bool fps{true};
+  bool fpsOverlay{true};
+  bool frameGeneration{false};
   float minFps{0.0F};
   Model model{Model::Quality};
   size_t multiplier{2};
