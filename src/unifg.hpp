@@ -27,7 +27,7 @@
 
 namespace unifg {
 
-constexpr std::string_view unifgVersion = "1.0.0";
+constexpr std::string_view unifgVersion = "0.1.0";
 
 struct Failure : std::runtime_error {
   using std::runtime_error::runtime_error;

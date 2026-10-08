@@ -10,7 +10,7 @@
       "UNIFG_ENABLE": "1"
     },
     "implementation_version": "1",
-    "library_path": "@CMAKE_INSTALL_FULL_LIBDIR@/libunifg.so",
+    "library_path": "@LAYER_LIBRARY_PATH@",
     "name": "VK_LAYER_UNIFG_frame_generation",
     "type": "GLOBAL"
   }
