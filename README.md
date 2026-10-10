@@ -15,7 +15,7 @@ Vulkan implicit layer for frame generation
 
 ## Installation
 
-You can install the latest release using this command:
+You can install the latest release using this command. You will also need `vkd3d` from your distro's package manager for LSFG to work properly:
 
 ```bash
 mkdir -p ~/.local && curl -sL https://github.com/vzpyr/unifg/releases/latest/download/unifg-linux-x86_64.tar.gz | tar -xz -C ~/.local
