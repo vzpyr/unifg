@@ -944,9 +944,6 @@ CommandBuffer::~CommandBuffer() {
 }
 
 void CommandBuffer::begin(const Gpu &gpu) const {
-  // Cached prepass/compute buffers are recorded once and resubmitted many
-  // times while a previous submission may still be pending, so ONE_TIME_SUBMIT
-  // would violate vkCmdBuffer usage rules.
   const VkCommandBufferBeginInfo info{
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
       .flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT,

@@ -66,14 +66,14 @@ std::unordered_map<VkSwapchainKHR, SwapchainState> states;
   }
 }
 
-[[nodiscard]] bool surfaceSupportsPresentMode(
-    const Gpu &gpu, const VkSurfaceKHR surface, const VkPresentModeKHR mode) {
+[[nodiscard]] bool surfaceSupportsPresentMode(const Gpu &gpu,
+                                              const VkSurfaceKHR surface,
+                                              const VkPresentModeKHR mode) {
   if (!gpu.ifn.GetPhysicalDeviceSurfacePresentModesKHR)
     return false;
   uint32_t count{0};
-  if (gpu.ifn.GetPhysicalDeviceSurfacePresentModesKHR(gpu.physical, surface,
-                                                      &count, nullptr) !=
-          VK_SUCCESS ||
+  if (gpu.ifn.GetPhysicalDeviceSurfacePresentModesKHR(
+          gpu.physical, surface, &count, nullptr) != VK_SUCCESS ||
       count == 0)
     return false;
   std::vector<VkPresentModeKHR> modes(count);
@@ -84,11 +84,6 @@ std::unordered_map<VkSwapchainKHR, SwapchainState> states;
   return std::find(modes.begin(), modes.end(), mode) != modes.end();
 }
 
-// Chooses the real swapchain's present mode without touching the caller's
-// pNext chain: a chained VkSwapchainPresentModesCreateInfoEXT stays forwarded
-// (mutating it would be UB and corrupt Unity's cached create params), so when
-// it is present the created mode must be the app's requested mode or one from
-// its list. Without it any supported mode is allowed.
 [[nodiscard]] VkPresentModeKHR
 chooseRealPresentMode(const Gpu &gpu, const VkSurfaceKHR surface,
                       const VkSwapchainCreateInfoKHR &info) {
@@ -100,8 +95,8 @@ chooseRealPresentMode(const Gpu &gpu, const VkSurfaceKHR surface,
     if (node->sType ==
         VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_EXT) {
       listPresent = true;
-      const auto *modes = reinterpret_cast<
-          const VkSwapchainPresentModesCreateInfoEXT *>(node);
+      const auto *modes =
+          reinterpret_cast<const VkSwapchainPresentModesCreateInfoEXT *>(node);
       for (uint32_t i = 0; i < modes->presentModeCount; ++i)
         allowed.push_back(modes->pPresentModes[i]);
     }
@@ -129,10 +124,10 @@ void prebindDefaultQueue(Gpu &gpu) {
     return;
   uint32_t familyCount{0};
   gpu.ifn.GetPhysicalDeviceQueueFamilyProperties(gpu.physical, &familyCount,
-                                                   VK_NULL_HANDLE);
+                                                 VK_NULL_HANDLE);
   std::vector<VkQueueFamilyProperties> families(familyCount);
   gpu.ifn.GetPhysicalDeviceQueueFamilyProperties(gpu.physical, &familyCount,
-                                                   families.data());
+                                                 families.data());
   const VkQueueFlags required = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
   for (const auto &[family, count] : gpu.createdQueues) {
     if (count == 0 || family >= families.size())
@@ -591,7 +586,8 @@ VkResult createSwapchain(const VkDevice device,
     return VK_ERROR_INITIALIZATION_FAILED;
   Gpu &gpu = *deviceFound->second;
 
-  if (info->oldSwapchain != VK_NULL_HANDLE && findSwapchain(info->oldSwapchain)) {
+  if (info->oldSwapchain != VK_NULL_HANDLE &&
+      findSwapchain(info->oldSwapchain)) {
     teardownSwapchain(info->oldSwapchain);
   }
 
@@ -750,8 +746,7 @@ void destroySwapchain(const VkDevice device, const VkSwapchainKHR swapchain,
 
 VkResult getSwapchainImages(const VkDevice device,
                             const VkSwapchainKHR swapchain,
-                            uint32_t *const imageCount,
-                            VkImage *const images) {
+                            uint32_t *const imageCount, VkImage *const images) {
   if (!imageCount)
     return VK_ERROR_INITIALIZATION_FAILED;
   PFN_vkGetSwapchainImagesKHR passthrough = nullptr;
@@ -805,7 +800,8 @@ VkResult acquireNextImage(const VkDevice device, const VkSwapchainKHR swapchain,
     } else {
       if (state->virtualImages.empty())
         return VK_ERROR_INITIALIZATION_FAILED;
-      const size_t vIdx = state->nextVirtualAcquire % state->virtualImages.size();
+      const size_t vIdx =
+          state->nextVirtualAcquire % state->virtualImages.size();
       PresenterState *const pres = state->presenter.get();
       if (pres) {
         if (pres->outOfDate.load(std::memory_order_relaxed))
@@ -817,14 +813,13 @@ VkResult acquireNextImage(const VkDevice device, const VkSwapchainKHR swapchain,
           if (busy) {
             if (timeout == 0)
               return VK_NOT_READY;
-            // Register as a waiter so teardown cannot destroy the presenter
-            // state while this thread is blocked on its condition variable.
             pres->acquireWaiters.fetch_add(1, std::memory_order_acq_rel);
             lock.unlock();
             bool ready = false;
             if (timeout == UINT64_MAX) {
               pres->virtualCv.wait(pLock, [&] {
-                return pres->stop || pres->outOfDate.load(std::memory_order_relaxed) ||
+                return pres->stop ||
+                       pres->outOfDate.load(std::memory_order_relaxed) ||
                        !state->virtualBusy.at(vIdx);
               });
               ready = !pres->stop && !state->virtualBusy.at(vIdx);
@@ -844,8 +839,8 @@ VkResult acquireNextImage(const VkDevice device, const VkSwapchainKHR swapchain,
             if (!state || !state->virtualized)
               return VK_ERROR_OUT_OF_DATE_KHR;
             if (!ready) {
-              if (state->presenter && state->presenter->outOfDate.load(
-                                          std::memory_order_relaxed))
+              if (state->presenter &&
+                  state->presenter->outOfDate.load(std::memory_order_relaxed))
                 return VK_ERROR_OUT_OF_DATE_KHR;
               return VK_TIMEOUT;
             }

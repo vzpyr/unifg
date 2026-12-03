@@ -66,8 +66,8 @@ void unregisterDeviceHandles(const VkDevice device, const Gpu *const gpu) {
 }
 
 template <typename T>
-[[nodiscard]] T optionalDeviceProc(PFN_vkGetDeviceProcAddr next, VkDevice device,
-                                   const char *name) {
+[[nodiscard]] T optionalDeviceProc(PFN_vkGetDeviceProcAddr next,
+                                   VkDevice device, const char *name) {
   return reinterpret_cast<T>(next(device, name));
 }
 
@@ -403,21 +403,21 @@ void initializeLayer() {
            const std::lock_guard lock(gpu->queueMutex);
            return gpu->dfn.DeviceWaitIdle(device);
          })},
-        {"vkGetDeviceQueue",
-         reinterpret_cast<PFN_vkVoidFunction>(
-             +[](VkDevice device, uint32_t queueFamilyIndex,
-                 uint32_t queueIndex, VkQueue *queue) {
-               Gpu *gpu = findGpuByDevice(device);
-               if (!gpu || !gpu->dfn.GetDeviceQueue) {
-                 if (queue)
-                   *queue = VK_NULL_HANDLE;
-                 return;
-               }
-               gpu->dfn.GetDeviceQueue(device, queueFamilyIndex, queueIndex,
-                                       queue);
-               if (queue)
-                 registerQueueHandle(*queue, gpu);
-             })},
+        {"vkGetDeviceQueue", reinterpret_cast<PFN_vkVoidFunction>(
+                                 +[](VkDevice device, uint32_t queueFamilyIndex,
+                                     uint32_t queueIndex, VkQueue *queue) {
+                                   Gpu *gpu = findGpuByDevice(device);
+                                   if (!gpu || !gpu->dfn.GetDeviceQueue) {
+                                     if (queue)
+                                       *queue = VK_NULL_HANDLE;
+                                     return;
+                                   }
+                                   gpu->dfn.GetDeviceQueue(device,
+                                                           queueFamilyIndex,
+                                                           queueIndex, queue);
+                                   if (queue)
+                                     registerQueueHandle(*queue, gpu);
+                                 })},
         {"vkGetDeviceQueue2",
          reinterpret_cast<PFN_vkVoidFunction>(
              +[](VkDevice device, const VkDeviceQueueInfo2 *queueInfo,

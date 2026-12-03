@@ -572,9 +572,7 @@ struct SwapContext {
   SwapContext &operator=(const SwapContext &) = delete;
 
   [[nodiscard]] bool supportsPipelining() const;
-  [[nodiscard]] size_t currentSlot() const {
-    return this->activeSlot;
-  }
+  [[nodiscard]] size_t currentSlot() const { return this->activeSlot; }
   [[nodiscard]] VkSemaphore syncSemaphoreHandle() const {
     return this->impl->syncSemaphoreHandle();
   }
@@ -629,8 +627,6 @@ struct PresenterState {
   std::deque<PendingPresentFrame> queue;
   bool stop{false};
   std::atomic<bool> outOfDate{false};
-  // Number of app threads currently blocked in the acquire wait on this
-  // state; teardown must wait for it to reach zero before destroying it.
   std::atomic<int> acquireWaiters{0};
   std::thread thread;
 
@@ -670,9 +666,6 @@ struct SwapchainState {
   std::chrono::steady_clock::time_point prevPresentArrival{};
   uint64_t smoothedGameFrameNs{16'666'666};
   std::vector<VkSemaphore> acquireSemaphores;
-  // Acquire semaphores retired after presenter errors: an acquired-but-
-  // unconsumed binary semaphore must never be re-signaled, so it is replaced
-  // and kept alive here until teardown (after DeviceWaitIdle) destroys it.
   std::vector<VkSemaphore> retiredSemaphores;
   std::vector<std::pair<VkSemaphore, VkSemaphore>> postCopy;
   std::vector<VkSemaphore> realReady;
@@ -767,12 +760,11 @@ void destroySwapchain(VkDevice device, VkSwapchainKHR swapchain,
                                           VkImage *images);
 [[nodiscard]] VkResult acquireNextImage(VkDevice device,
                                         VkSwapchainKHR swapchain,
-                                        uint64_t timeout,
-                                        VkSemaphore semaphore, VkFence fence,
-                                        uint32_t *imageIndex);
-[[nodiscard]] VkResult acquireNextImage2(
-    VkDevice device, const VkAcquireNextImageInfoKHR *acquireInfo,
-    uint32_t *imageIndex);
+                                        uint64_t timeout, VkSemaphore semaphore,
+                                        VkFence fence, uint32_t *imageIndex);
+[[nodiscard]] VkResult
+acquireNextImage2(VkDevice device, const VkAcquireNextImageInfoKHR *acquireInfo,
+                  uint32_t *imageIndex);
 void startPresenter(Gpu &gpu, SwapchainState &state);
 void stopPresenter(SwapchainState &state);
 [[nodiscard]] VkResult presentFrames(VkQueue queue,
