@@ -66,17 +66,99 @@ std::unordered_map<VkSwapchainKHR, SwapchainState> states;
   }
 }
 
-void filterPresentModes(VkSwapchainCreateInfoKHR &info) {
-  const VkBaseInStructure **link =
-      reinterpret_cast<const VkBaseInStructure **>(&info.pNext);
-  while (*link) {
-    if ((*link)->sType ==
+[[nodiscard]] bool surfaceSupportsPresentMode(
+    const Gpu &gpu, const VkSurfaceKHR surface, const VkPresentModeKHR mode) {
+  if (!gpu.ifn.GetPhysicalDeviceSurfacePresentModesKHR)
+    return false;
+  uint32_t count{0};
+  if (gpu.ifn.GetPhysicalDeviceSurfacePresentModesKHR(gpu.physical, surface,
+                                                      &count, nullptr) !=
+          VK_SUCCESS ||
+      count == 0)
+    return false;
+  std::vector<VkPresentModeKHR> modes(count);
+  if (gpu.ifn.GetPhysicalDeviceSurfacePresentModesKHR(
+          gpu.physical, surface, &count, modes.data()) != VK_SUCCESS)
+    return false;
+  modes.resize(count);
+  return std::find(modes.begin(), modes.end(), mode) != modes.end();
+}
+
+// Chooses the real swapchain's present mode without touching the caller's
+// pNext chain: a chained VkSwapchainPresentModesCreateInfoEXT stays forwarded
+// (mutating it would be UB and corrupt Unity's cached create params), so when
+// it is present the created mode must be the app's requested mode or one from
+// its list. Without it any supported mode is allowed.
+[[nodiscard]] VkPresentModeKHR
+chooseRealPresentMode(const Gpu &gpu, const VkSurfaceKHR surface,
+                      const VkSwapchainCreateInfoKHR &info) {
+  std::vector<VkPresentModeKHR> allowed{info.presentMode};
+  bool listPresent = false;
+  for (const VkBaseInStructure *node =
+           static_cast<const VkBaseInStructure *>(info.pNext);
+       node; node = node->pNext) {
+    if (node->sType ==
         VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_EXT) {
-      *link = (*link)->pNext;
-      continue;
+      listPresent = true;
+      const auto *modes = reinterpret_cast<
+          const VkSwapchainPresentModesCreateInfoEXT *>(node);
+      for (uint32_t i = 0; i < modes->presentModeCount; ++i)
+        allowed.push_back(modes->pPresentModes[i]);
     }
-    link = const_cast<const VkBaseInStructure **>(&(*link)->pNext);
   }
+  const auto listed = [&allowed](const VkPresentModeKHR mode) {
+    return std::find(allowed.begin(), allowed.end(), mode) != allowed.end();
+  };
+  if (listed(VK_PRESENT_MODE_MAILBOX_KHR) &&
+      surfaceSupportsPresentMode(gpu, surface, VK_PRESENT_MODE_MAILBOX_KHR))
+    return VK_PRESENT_MODE_MAILBOX_KHR;
+  if (listed(VK_PRESENT_MODE_IMMEDIATE_KHR) &&
+      surfaceSupportsPresentMode(gpu, surface, VK_PRESENT_MODE_IMMEDIATE_KHR))
+    return VK_PRESENT_MODE_IMMEDIATE_KHR;
+  if (!listPresent) {
+    if (surfaceSupportsPresentMode(gpu, surface, VK_PRESENT_MODE_MAILBOX_KHR))
+      return VK_PRESENT_MODE_MAILBOX_KHR;
+    if (surfaceSupportsPresentMode(gpu, surface, VK_PRESENT_MODE_IMMEDIATE_KHR))
+      return VK_PRESENT_MODE_IMMEDIATE_KHR;
+  }
+  return info.presentMode;
+}
+
+void prebindDefaultQueue(Gpu &gpu) {
+  if (gpu.queue != VK_NULL_HANDLE && gpu.pool != VK_NULL_HANDLE)
+    return;
+  uint32_t familyCount{0};
+  gpu.ifn.GetPhysicalDeviceQueueFamilyProperties(gpu.physical, &familyCount,
+                                                   VK_NULL_HANDLE);
+  std::vector<VkQueueFamilyProperties> families(familyCount);
+  gpu.ifn.GetPhysicalDeviceQueueFamilyProperties(gpu.physical, &familyCount,
+                                                   families.data());
+  const VkQueueFlags required = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+  for (const auto &[family, count] : gpu.createdQueues) {
+    if (count == 0 || family >= families.size())
+      continue;
+    if ((families.at(family).queueFlags & required) != required)
+      continue;
+    VkQueue q{VK_NULL_HANDLE};
+    gpu.dfn.GetDeviceQueue(gpu.device, family, 0, &q);
+    if (q != VK_NULL_HANDLE) {
+      gpu.bindQueue(q);
+      return;
+    }
+  }
+  throw Failure("no graphics+compute queue available for virtual swapchain");
+}
+
+[[nodiscard]] VkSemaphore createBinarySemaphore(const Gpu &gpu) {
+  const VkSemaphoreCreateInfo info{
+      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+  };
+  VkSemaphore handle{VK_NULL_HANDLE};
+  const VkResult result =
+      gpu.dfn.CreateSemaphore(gpu.device, &info, VK_NULL_HANDLE, &handle);
+  if (result != VK_SUCCESS)
+    throw VkFailure(result, "vkCreateSemaphore()");
+  return handle;
 }
 
 [[nodiscard]] VkRenderPass createRenderPass(const Gpu &gpu,
@@ -194,11 +276,14 @@ void createOverlayTargets(const Gpu &gpu, SwapchainState &state) {
 }
 
 void createRings(const Gpu &gpu, SwapchainState &state) {
+  if (state.virtualized)
+    return;
   const size_t imageCount = state.images.size();
   const size_t generatedFrames =
       state.provisioned ? config().multiplier - 1U : 0U;
-  state.acquireSemaphores.reserve(generatedFrames);
-  for (size_t index = 0; index < generatedFrames; ++index) {
+  const size_t acquireTotal = SwapContext::inFlightSlots * generatedFrames;
+  state.acquireSemaphores.reserve(acquireTotal);
+  for (size_t index = 0; index < acquireTotal; ++index) {
     const VkSemaphoreCreateInfo info{
         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
     };
@@ -220,8 +305,10 @@ void createRings(const Gpu &gpu, SwapchainState &state) {
       throw VkFailure(result, "vkCreateSemaphore()");
     return handle;
   };
-  state.postCopy.reserve(imageCount + 1U);
-  for (size_t index = 0; index < imageCount + 1U; ++index)
+  const size_t postCopyTotal =
+      (imageCount + 1U) * std::max<size_t>(1U, generatedFrames);
+  state.postCopy.reserve(postCopyTotal);
+  for (size_t index = 0; index < postCopyTotal; ++index)
     state.postCopy.emplace_back(createBinary(), createBinary());
   state.realReady.reserve(imageCount + 1U);
   for (size_t index = 0; index < imageCount + 1U; ++index)
@@ -244,6 +331,107 @@ void destroyRings(const Gpu &gpu, SwapchainState &state) {
   state.postCopy.clear();
   state.realReady.clear();
   state.overlayCommands.clear();
+}
+
+void destroyVirtualResources(const Gpu &gpu, SwapchainState &state) {
+  for (const VkSemaphore handle : state.virtualAppDoneSemaphores)
+    gpu.dfn.DestroySemaphore(gpu.device, handle, VK_NULL_HANDLE);
+  for (const auto &list : state.presenterGenAcqSemaphores)
+    for (const VkSemaphore handle : list)
+      gpu.dfn.DestroySemaphore(gpu.device, handle, VK_NULL_HANDLE);
+  for (const auto &list : state.presenterGenPresSemaphores)
+    for (const VkSemaphore handle : list)
+      gpu.dfn.DestroySemaphore(gpu.device, handle, VK_NULL_HANDLE);
+  for (const VkSemaphore handle : state.presenterRealAcqSemaphores)
+    gpu.dfn.DestroySemaphore(gpu.device, handle, VK_NULL_HANDLE);
+  for (const VkSemaphore handle : state.presenterRealPresSemaphores)
+    gpu.dfn.DestroySemaphore(gpu.device, handle, VK_NULL_HANDLE);
+  for (const VkSemaphore handle : state.retiredSemaphores)
+    gpu.dfn.DestroySemaphore(gpu.device, handle, VK_NULL_HANDLE);
+
+  state.virtualAppDoneSemaphores.clear();
+  state.presenterGenAcqSemaphores.clear();
+  state.presenterGenPresSemaphores.clear();
+  state.presenterRealAcqSemaphores.clear();
+  state.presenterRealPresSemaphores.clear();
+  state.retiredSemaphores.clear();
+  state.presenterGenCommands.clear();
+  state.presenterRealCommands.clear();
+  state.stagingGenImages.clear();
+  state.virtualFences.clear();
+  state.virtualFenceInFlight.clear();
+  state.virtualBusy.clear();
+  state.virtualImages.clear();
+  state.nextVirtualAcquire = 0;
+  state.presenter.reset();
+}
+
+void createVirtualResources(Gpu &gpu, SwapchainState &state,
+                            const VkImageUsageFlags appUsage,
+                            const size_t virtualCount) {
+  prebindDefaultQueue(gpu);
+  const size_t generatedFrames = std::max<size_t>(1U, config().multiplier - 1U);
+  const VkImageUsageFlags virtualUsage =
+      appUsage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+  const VkImageUsageFlags stagingUsage =
+      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+
+  state.virtualImages.reserve(virtualCount);
+  state.virtualBusy.assign(virtualCount, false);
+  state.virtualFences.reserve(virtualCount);
+  state.virtualFenceInFlight.assign(virtualCount, false);
+  state.virtualAppDoneSemaphores.reserve(virtualCount);
+  state.stagingGenImages.resize(virtualCount);
+  state.presenterGenCommands.resize(virtualCount);
+  state.presenterRealCommands.reserve(virtualCount);
+  state.presenterGenAcqSemaphores.resize(virtualCount);
+  state.presenterGenPresSemaphores.resize(virtualCount);
+  state.presenterRealAcqSemaphores.reserve(virtualCount);
+  state.presenterRealPresSemaphores.reserve(virtualCount);
+
+  std::vector<VkImageMemoryBarrier> initBarriers;
+  initBarriers.reserve(virtualCount * (1U + generatedFrames));
+
+  for (size_t i = 0; i < virtualCount; ++i) {
+    state.virtualImages.emplace_back(gpu, state.extent, state.format,
+                                     virtualUsage);
+    initBarriers.push_back(barrier(state.virtualImages.back().handle(),
+                                   VK_ACCESS_NONE, VK_ACCESS_MEMORY_READ_BIT,
+                                   VK_IMAGE_LAYOUT_UNDEFINED,
+                                   VK_IMAGE_LAYOUT_PRESENT_SRC_KHR));
+    state.virtualFences.emplace_back(gpu);
+    state.virtualAppDoneSemaphores.push_back(createBinarySemaphore(gpu));
+    state.presenterRealCommands.emplace_back(gpu);
+    state.presenterRealAcqSemaphores.push_back(createBinarySemaphore(gpu));
+    state.presenterRealPresSemaphores.push_back(createBinarySemaphore(gpu));
+
+    state.stagingGenImages[i].reserve(generatedFrames);
+    state.presenterGenCommands[i].reserve(generatedFrames);
+    state.presenterGenAcqSemaphores[i].reserve(generatedFrames);
+    state.presenterGenPresSemaphores[i].reserve(generatedFrames);
+    for (size_t g = 0; g < generatedFrames; ++g) {
+      state.stagingGenImages[i].emplace_back(gpu, state.extent, state.format,
+                                             stagingUsage);
+      initBarriers.push_back(barrier(state.stagingGenImages[i].back().handle(),
+                                     VK_ACCESS_NONE, VK_ACCESS_MEMORY_READ_BIT,
+                                     VK_IMAGE_LAYOUT_UNDEFINED,
+                                     VK_IMAGE_LAYOUT_PRESENT_SRC_KHR));
+      state.presenterGenCommands[i].emplace_back(gpu);
+      state.presenterGenAcqSemaphores[i].push_back(createBinarySemaphore(gpu));
+      state.presenterGenPresSemaphores[i].push_back(createBinarySemaphore(gpu));
+    }
+  }
+
+  CommandBuffer initCmd(gpu);
+  Fence initFence(gpu);
+  initCmd.begin(gpu);
+  initCmd.insertBarriers(gpu, initBarriers);
+  initCmd.end(gpu);
+  initCmd.submit(gpu, {}, VK_NULL_HANDLE, 0, {}, VK_NULL_HANDLE, 0,
+                 initFence.handle());
+  if (!initFence.wait(gpu, 2'000'000'000ULL))
+    throw Failure("timed out initializing virtual swapchain images");
 }
 
 void destroyOverlayTargets(const Gpu &gpu, SwapchainState &state) {
@@ -272,12 +460,25 @@ void teardownSwapchain(const VkSwapchainKHR swapchain) {
   if (found == states.end())
     return;
   SwapchainState &state = found->second;
+  if (state.virtualized) {
+    log("virtual swapchain stats: real=" +
+        std::to_string(realPresentCount().load(std::memory_order_relaxed)) +
+        " generated=" +
+        std::to_string(
+            generatedPresentCount().load(std::memory_order_relaxed)));
+  }
+  stopPresenter(state);
   InstanceState *instance = instanceState();
   if (instance) {
     const auto device = instance->devices.find(state.device);
     if (device != instance->devices.end()) {
       Gpu &gpu = *device->second;
+      {
+        const std::lock_guard queueLock(gpu.queueMutex);
+        gpu.dfn.DeviceWaitIdle(state.device);
+      }
       state.context.reset();
+      destroyVirtualResources(gpu, state);
       destroyRings(gpu, state);
       destroyOverlayTargets(gpu, state);
     }
@@ -307,7 +508,10 @@ void initializeSwapchainState(Gpu &gpu, SwapchainState &state,
     if (isAfmfModel(config().model)) {
       if (!instance->afmfPipelines || instance->pipelineDevice != gpu.device ||
           instance->pipelineRevision != configRevision()) {
-        gpu.dfn.DeviceWaitIdle(gpu.device);
+        {
+          const std::lock_guard queueLock(gpu.queueMutex);
+          gpu.dfn.DeviceWaitIdle(gpu.device);
+        }
         for (auto &[handle, other] : states)
           if (&other != &state)
             other.context.reset();
@@ -321,7 +525,10 @@ void initializeSwapchainState(Gpu &gpu, SwapchainState &state,
     } else {
       if (!instance->pipelines || instance->pipelineDevice != gpu.device ||
           instance->pipelineRevision != configRevision()) {
-        gpu.dfn.DeviceWaitIdle(gpu.device);
+        {
+          const std::lock_guard queueLock(gpu.queueMutex);
+          gpu.dfn.DeviceWaitIdle(gpu.device);
+        }
         for (auto &[handle, other] : states)
           if (&other != &state)
             other.context.reset();
@@ -384,8 +591,13 @@ VkResult createSwapchain(const VkDevice device,
     return VK_ERROR_INITIALIZATION_FAILED;
   Gpu &gpu = *deviceFound->second;
 
+  if (info->oldSwapchain != VK_NULL_HANDLE && findSwapchain(info->oldSwapchain)) {
+    teardownSwapchain(info->oldSwapchain);
+  }
+
   VkSwapchainCreateInfoKHR newInfo = *info;
   bool provisioned = false;
+  bool shouldVirtualize = false;
   bool formatSupported = true;
   std::string unsupportedReason;
   const bool frameGenerationRequested =
@@ -404,8 +616,6 @@ VkResult createSwapchain(const VkDevice device,
             "the swapchain format has no frame generation transport";
     }
     if (formatSupported) {
-      newInfo.imageUsage |=
-          VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
       VkSurfaceCapabilitiesKHR capabilities{};
       bool capabilitiesKnown = false;
       if (gpu.ifn.GetPhysicalDeviceSurfaceCapabilitiesKHR) {
@@ -418,15 +628,40 @@ VkResult createSwapchain(const VkDevice device,
         formatSupported = false;
         unsupportedReason = "unable to query surface capabilities";
       } else {
-        const uint64_t desired =
-            static_cast<uint64_t>(newInfo.minImageCount) + config().multiplier;
-        newInfo.minImageCount =
-            static_cast<uint32_t>(capabilities.maxImageCount != 0 &&
-                                          desired > capabilities.maxImageCount
-                                      ? capabilities.maxImageCount
-                                      : desired);
-        newInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR;
-        filterPresentModes(newInfo);
+        shouldVirtualize = isLsfgModel(config().model);
+        if (shouldVirtualize) {
+          newInfo.imageUsage =
+              (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+               VK_IMAGE_USAGE_TRANSFER_DST_BIT | info->imageUsage) &
+              capabilities.supportedUsageFlags;
+          if ((newInfo.imageUsage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) == 0 ||
+              (newInfo.imageUsage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) == 0) {
+            shouldVirtualize = false;
+          }
+        }
+        if (shouldVirtualize) {
+          const uint32_t desiredReal =
+              std::max<uint32_t>(capabilities.minImageCount, 4U);
+          newInfo.minImageCount =
+              capabilities.maxImageCount != 0 &&
+                      desiredReal > capabilities.maxImageCount
+                  ? capabilities.maxImageCount
+                  : desiredReal;
+          newInfo.presentMode =
+              chooseRealPresentMode(gpu, info->surface, *info);
+        } else {
+          newInfo.imageUsage |=
+              VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+          const uint64_t desired =
+              static_cast<uint64_t>(newInfo.minImageCount) +
+              config().multiplier;
+          newInfo.minImageCount =
+              static_cast<uint32_t>(capabilities.maxImageCount != 0 &&
+                                            desired > capabilities.maxImageCount
+                                        ? capabilities.maxImageCount
+                                        : desired);
+          newInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        }
         provisioned = true;
       }
     }
@@ -470,14 +705,22 @@ VkResult createSwapchain(const VkDevice device,
     state.images = std::move(images);
     state.minImageCount = newInfo.minImageCount;
     state.provisioned = provisioned;
+    state.virtualized = shouldVirtualize;
     state.formatSupported = formatSupported;
     state.unsupportedReason = unsupportedReason;
     createOverlayTargets(gpu, state);
+    if (shouldVirtualize) {
+      const size_t virtualCount = std::max<size_t>(
+          SwapContext::inFlightSlots, static_cast<size_t>(info->minImageCount));
+      createVirtualResources(gpu, state, info->imageUsage, virtualCount);
+    }
 
     log("swapchain created: extent=" + std::to_string(state.extent.width) +
         "x" + std::to_string(state.extent.height) +
         " format=" + std::string(formatName(state.format)) +
         " images=" + std::to_string(state.images.size()) +
+        " present_mode=" + std::to_string(newInfo.presentMode) +
+        " virtual=" + std::string(shouldVirtualize ? "on" : "off") +
         " frame_generation=" + std::string(provisioned ? "on" : "off"));
   } catch (const std::exception &error) {
     teardownSwapchain(*swapchain);
@@ -493,11 +736,6 @@ void destroySwapchain(const VkDevice device, const VkSwapchainKHR swapchain,
                       const VkAllocationCallbacks *allocator) {
   const std::lock_guard lock(stateMutex());
   InstanceState *instance = instanceState();
-  if (instance) {
-    const auto deviceFound = instance->devices.find(device);
-    if (deviceFound != instance->devices.end())
-      deviceFound->second->dfn.DeviceWaitIdle(device);
-  }
   teardownSwapchain(swapchain);
   if (instance) {
     const auto deviceFound = instance->devices.find(device);
@@ -508,6 +746,172 @@ void destroySwapchain(const VkDevice device, const VkSwapchainKHR swapchain,
     }
   }
   log("vkDestroySwapchainKHR reached without device state");
+}
+
+VkResult getSwapchainImages(const VkDevice device,
+                            const VkSwapchainKHR swapchain,
+                            uint32_t *const imageCount,
+                            VkImage *const images) {
+  if (!imageCount)
+    return VK_ERROR_INITIALIZATION_FAILED;
+  PFN_vkGetSwapchainImagesKHR passthrough = nullptr;
+  {
+    const std::lock_guard lock(stateMutex());
+    InstanceState *instance = instanceState();
+    if (!instance)
+      return VK_ERROR_INITIALIZATION_FAILED;
+    const auto deviceFound = instance->devices.find(device);
+    if (deviceFound == instance->devices.end())
+      return VK_ERROR_INITIALIZATION_FAILED;
+    Gpu &gpu = *deviceFound->second;
+    SwapchainState *const state = findSwapchain(swapchain);
+    if (state && state->virtualized) {
+      const uint32_t total = static_cast<uint32_t>(state->virtualImages.size());
+      if (!images) {
+        *imageCount = total;
+        return VK_SUCCESS;
+      }
+      const uint32_t toCopy = std::min(total, *imageCount);
+      for (uint32_t i = 0; i < toCopy; ++i)
+        images[i] = state->virtualImages.at(i).handle();
+      *imageCount = toCopy;
+      return toCopy < total ? VK_INCOMPLETE : VK_SUCCESS;
+    }
+    passthrough = gpu.dfn.GetSwapchainImagesKHR;
+  }
+  if (!passthrough)
+    return VK_ERROR_INITIALIZATION_FAILED;
+  return passthrough(device, swapchain, imageCount, images);
+}
+
+VkResult acquireNextImage(const VkDevice device, const VkSwapchainKHR swapchain,
+                          const uint64_t timeout, const VkSemaphore semaphore,
+                          const VkFence fence, uint32_t *const imageIndex) {
+  if (!imageIndex)
+    return VK_ERROR_INITIALIZATION_FAILED;
+  PFN_vkAcquireNextImageKHR passthrough = nullptr;
+  {
+    std::unique_lock lock(stateMutex());
+    InstanceState *instance = instanceState();
+    if (!instance)
+      return VK_ERROR_INITIALIZATION_FAILED;
+    const auto deviceFound = instance->devices.find(device);
+    if (deviceFound == instance->devices.end())
+      return VK_ERROR_INITIALIZATION_FAILED;
+    Gpu *gpu = deviceFound->second.get();
+    SwapchainState *state = findSwapchain(swapchain);
+    if (!state || !state->virtualized) {
+      passthrough = gpu->dfn.AcquireNextImageKHR;
+    } else {
+      if (state->virtualImages.empty())
+        return VK_ERROR_INITIALIZATION_FAILED;
+      const size_t vIdx = state->nextVirtualAcquire % state->virtualImages.size();
+      PresenterState *const pres = state->presenter.get();
+      if (pres) {
+        if (pres->outOfDate.load(std::memory_order_relaxed))
+          return VK_ERROR_OUT_OF_DATE_KHR;
+        bool busy = false;
+        {
+          std::unique_lock pLock(pres->mutex);
+          busy = !pres->stop && state->virtualBusy.at(vIdx);
+          if (busy) {
+            if (timeout == 0)
+              return VK_NOT_READY;
+            // Register as a waiter so teardown cannot destroy the presenter
+            // state while this thread is blocked on its condition variable.
+            pres->acquireWaiters.fetch_add(1, std::memory_order_acq_rel);
+            lock.unlock();
+            bool ready = false;
+            if (timeout == UINT64_MAX) {
+              pres->virtualCv.wait(pLock, [&] {
+                return pres->stop || pres->outOfDate.load(std::memory_order_relaxed) ||
+                       !state->virtualBusy.at(vIdx);
+              });
+              ready = !pres->stop && !state->virtualBusy.at(vIdx);
+            } else {
+              ready = pres->virtualCv.wait_for(
+                  pLock, std::chrono::nanoseconds(timeout), [&] {
+                    return pres->stop ||
+                           pres->outOfDate.load(std::memory_order_relaxed) ||
+                           !state->virtualBusy.at(vIdx);
+                  });
+            }
+            pres->acquireWaiters.fetch_sub(1, std::memory_order_acq_rel);
+            pres->virtualCv.notify_all();
+            pLock.unlock();
+            lock.lock();
+            state = findSwapchain(swapchain);
+            if (!state || !state->virtualized)
+              return VK_ERROR_OUT_OF_DATE_KHR;
+            if (!ready) {
+              if (state->presenter && state->presenter->outOfDate.load(
+                                          std::memory_order_relaxed))
+                return VK_ERROR_OUT_OF_DATE_KHR;
+              return VK_TIMEOUT;
+            }
+          }
+        }
+        if (state->presenter &&
+            (state->presenter->stop ||
+             state->presenter->outOfDate.load(std::memory_order_relaxed)))
+          return VK_ERROR_OUT_OF_DATE_KHR;
+      }
+
+      if (state->virtualFenceInFlight.at(vIdx)) {
+        const uint64_t fenceTimeout =
+            timeout == UINT64_MAX ? 1'000'000'000ULL : timeout;
+        if (!state->virtualFences.at(vIdx).wait(*gpu, fenceTimeout))
+          return timeout == 0 ? VK_NOT_READY : VK_TIMEOUT;
+        state->virtualFences.at(vIdx).reset(*gpu);
+        state->virtualFenceInFlight.at(vIdx) = false;
+      }
+
+      if (semaphore != VK_NULL_HANDLE || fence != VK_NULL_HANDLE) {
+        const VkSubmitInfo signalInfo{
+            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .signalSemaphoreCount = semaphore != VK_NULL_HANDLE ? 1U : 0U,
+            .pSignalSemaphores =
+                semaphore != VK_NULL_HANDLE ? &semaphore : nullptr,
+        };
+        const std::lock_guard qLock(gpu->queueMutex);
+        const VkResult subRes =
+            gpu->dfn.QueueSubmit(gpu->queue, 1, &signalInfo, fence);
+        if (subRes != VK_SUCCESS)
+          return subRes;
+      }
+      state->nextVirtualAcquire++;
+      *imageIndex = static_cast<uint32_t>(vIdx);
+      return VK_SUCCESS;
+    }
+  }
+  if (!passthrough)
+    return VK_ERROR_INITIALIZATION_FAILED;
+  return passthrough(device, swapchain, timeout, semaphore, fence, imageIndex);
+}
+
+VkResult acquireNextImage2(const VkDevice device,
+                           const VkAcquireNextImageInfoKHR *const acquireInfo,
+                           uint32_t *const imageIndex) {
+  if (!acquireInfo)
+    return VK_ERROR_INITIALIZATION_FAILED;
+  PFN_vkAcquireNextImage2KHR passthrough = nullptr;
+  {
+    const std::lock_guard lock(stateMutex());
+    InstanceState *instance = instanceState();
+    if (!instance)
+      return VK_ERROR_INITIALIZATION_FAILED;
+    const auto deviceFound = instance->devices.find(device);
+    if (deviceFound == instance->devices.end())
+      return VK_ERROR_INITIALIZATION_FAILED;
+    const SwapchainState *const state = findSwapchain(acquireInfo->swapchain);
+    if (!state || !state->virtualized)
+      passthrough = deviceFound->second->dfn.AcquireNextImage2KHR;
+  }
+  if (passthrough)
+    return passthrough(device, acquireInfo, imageIndex);
+  return acquireNextImage(device, acquireInfo->swapchain, acquireInfo->timeout,
+                          acquireInfo->semaphore, acquireInfo->fence,
+                          imageIndex);
 }
 
 } // namespace unifg

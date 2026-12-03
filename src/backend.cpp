@@ -141,23 +141,25 @@ void Gpu::bindQueue(const VkQueue presentQueue) {
     throw Failure("the presentation queue family lacks graphics and compute "
                   "support");
 
-  if (this->pool != VK_NULL_HANDLE) {
+  if (this->pool != VK_NULL_HANDLE && this->queueFamily != family) {
     this->dfn.DestroyCommandPool(this->device, this->pool, VK_NULL_HANDLE);
     this->pool = VK_NULL_HANDLE;
   }
-  const VkCommandPoolCreateInfo poolInfo{
-      .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-      .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-      .queueFamilyIndex = family,
-  };
-  check(*this,
-        this->dfn.CreateCommandPool(this->device, &poolInfo, VK_NULL_HANDLE,
-                                    &this->pool),
-        "vkCreateCommandPool()");
-  if (this->setLoaderData) {
-    const VkResult result = this->setLoaderData(this->device, this->pool);
-    if (result != VK_SUCCESS)
-      throw VkFailure(result, "vkSetDeviceLoaderData()");
+  if (this->pool == VK_NULL_HANDLE) {
+    const VkCommandPoolCreateInfo poolInfo{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+        .queueFamilyIndex = family,
+    };
+    check(*this,
+          this->dfn.CreateCommandPool(this->device, &poolInfo, VK_NULL_HANDLE,
+                                      &this->pool),
+          "vkCreateCommandPool()");
+    if (this->setLoaderData) {
+      const VkResult result = this->setLoaderData(this->device, this->pool);
+      if (result != VK_SUCCESS)
+        throw VkFailure(result, "vkSetDeviceLoaderData()");
+    }
   }
   this->queue = presentQueue;
   this->queueFamily = family;
@@ -942,9 +944,12 @@ CommandBuffer::~CommandBuffer() {
 }
 
 void CommandBuffer::begin(const Gpu &gpu) const {
+  // Cached prepass/compute buffers are recorded once and resubmitted many
+  // times while a previous submission may still be pending, so ONE_TIME_SUBMIT
+  // would violate vkCmdBuffer usage rules.
   const VkCommandBufferBeginInfo info{
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+      .flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT,
   };
   check(gpu, gpu.dfn.BeginCommandBuffer(this->commandBuffer, &info),
         "vkBeginCommandBuffer()");
@@ -1081,8 +1086,11 @@ void CommandBuffer::submit(const Gpu &gpu,
       .signalSemaphoreCount = static_cast<uint32_t>(signals.size()),
       .pSignalSemaphores = signals.data(),
   };
-  check(gpu, gpu.dfn.QueueSubmit(gpu.queue, 1, &info, fence),
-        "vkQueueSubmit()");
+  {
+    const std::lock_guard lock(gpu.queueMutex);
+    check(gpu, gpu.dfn.QueueSubmit(gpu.queue, 1, &info, fence),
+          "vkQueueSubmit()");
+  }
 }
 
 [[nodiscard]] VkImageMemoryBarrier barrier(const VkImage image,

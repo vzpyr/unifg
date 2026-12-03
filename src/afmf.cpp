@@ -915,11 +915,12 @@ struct AfmfImpl final : SwapContext::Impl {
   void scheduleFrameHistory(SwapContext &context) override {
     const uint32_t frame = static_cast<uint32_t>(context.frameIndex);
     this->recordPrepass(frame);
+    const size_t slot = context.currentSlot();
     this->prepassCommand.submit(
         *this->gpu, {}, this->syncSemaphore.handle(), context.timelineIndex, {},
         this->prepassSemaphore.handle(), context.timelineIndex,
-        context.renderFence.handle());
-    context.renderFenceInFlight = true;
+        context.renderFences[slot].handle());
+    context.renderFenceInFlight[slot] = true;
   }
 
   void
@@ -976,10 +977,16 @@ struct AfmfImpl final : SwapContext::Impl {
     this->sourceCommand.end(*this->gpu);
 
     std::vector<VkSemaphore> waitList(waits.begin(), waits.end());
-    const std::array<VkSemaphore, 1> signals{ready};
+    std::vector<VkSemaphore> signals;
+    if (ready != VK_NULL_HANDLE)
+      signals.push_back(ready);
     this->sourceCommand.submit(*this->gpu, waitList, VK_NULL_HANDLE, 0, signals,
                                this->syncSemaphore.handle(), timelineValue);
     context.backendFrameIndex++;
+  }
+
+  [[nodiscard]] VkSemaphore syncSemaphoreHandle() const override {
+    return this->syncSemaphore.handle();
   }
 
   void submitGenerated(
@@ -1037,16 +1044,23 @@ struct AfmfImpl final : SwapContext::Impl {
       overlay(commandBuffer.handle());
     commandBuffer.end(*this->gpu);
 
-    std::vector<VkSemaphore> waits{acquire};
+    std::vector<VkSemaphore> waits;
+    if (acquire != VK_NULL_HANDLE)
+      waits.push_back(acquire);
     if (previous != VK_NULL_HANDLE)
       waits.push_back(previous);
-    const std::array<VkSemaphore, 2> signals{present, own};
+    std::vector<VkSemaphore> signals;
+    if (present != VK_NULL_HANDLE)
+      signals.push_back(present);
+    if (own != VK_NULL_HANDLE)
+      signals.push_back(own);
+    const size_t slot = context.currentSlot();
     commandBuffer.submit(*this->gpu, waits, this->syncSemaphore.handle(),
                          timelineWait, signals, VK_NULL_HANDLE, 0,
-                         withFence ? context.renderFence.handle()
+                         withFence ? context.renderFences[slot].handle()
                                    : VK_NULL_HANDLE);
     if (withFence)
-      context.renderFenceInFlight = true;
+      context.renderFenceInFlight[slot] = true;
   }
 
   [[nodiscard]] VkExtent2D flowExtent() const override { return this->extent; }

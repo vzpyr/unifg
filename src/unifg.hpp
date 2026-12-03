@@ -9,8 +9,10 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -19,6 +21,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -175,6 +178,8 @@ struct InstanceFuncs {
   PFN_vkGetDeviceProcAddr GetDeviceProcAddr;
   PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR
       GetPhysicalDeviceSurfaceCapabilitiesKHR;
+  PFN_vkGetPhysicalDeviceSurfacePresentModesKHR
+      GetPhysicalDeviceSurfacePresentModesKHR;
   PFN_vkDestroySurfaceKHR DestroySurfaceKHR;
   PFN_vkCreateXlibSurfaceKHR CreateXlibSurfaceKHR;
   PFN_vkCreateXcbSurfaceKHR CreateXcbSurfaceKHR;
@@ -238,10 +243,15 @@ struct DeviceFuncs {
   PFN_vkCreateFramebuffer CreateFramebuffer;
   PFN_vkDestroyFramebuffer DestroyFramebuffer;
   PFN_vkQueueSubmit QueueSubmit;
+  PFN_vkQueueSubmit2 QueueSubmit2;
+  PFN_vkQueueSubmit2KHR QueueSubmit2KHR;
+  PFN_vkQueueWaitIdle QueueWaitIdle;
+  PFN_vkGetDeviceQueue2 GetDeviceQueue2;
   PFN_vkCreateSwapchainKHR CreateSwapchainKHR;
   PFN_vkDestroySwapchainKHR DestroySwapchainKHR;
   PFN_vkGetSwapchainImagesKHR GetSwapchainImagesKHR;
   PFN_vkAcquireNextImageKHR AcquireNextImageKHR;
+  PFN_vkAcquireNextImage2KHR AcquireNextImage2KHR;
   PFN_vkQueuePresentKHR QueuePresentKHR;
 };
 
@@ -260,6 +270,7 @@ struct Gpu {
   VkCommandPool pool{VK_NULL_HANDLE};
   PFN_vkSetDeviceLoaderData setLoaderData{nullptr};
   std::vector<std::pair<uint32_t, uint32_t>> createdQueues;
+  mutable std::mutex queueMutex;
   bool frameGenSupported{false};
   std::string unsupportedReason;
 
@@ -530,8 +541,11 @@ struct OverlayTargets {
 struct AfmfPipelines;
 
 struct SwapContext {
+  static constexpr size_t inFlightSlots = 5;
+
   struct Impl {
     virtual ~Impl() = default;
+    [[nodiscard]] virtual bool supportsPipelining() const { return false; }
     virtual void scheduleFrames(SwapContext &context) = 0;
     virtual void scheduleFrameHistory(SwapContext &context) = 0;
     virtual void
@@ -546,6 +560,9 @@ struct SwapContext {
                     uint64_t timelineWait, bool withFence,
                     const std::function<void(VkCommandBuffer)> &overlay) = 0;
     [[nodiscard]] virtual VkExtent2D flowExtent() const = 0;
+    [[nodiscard]] virtual VkSemaphore syncSemaphoreHandle() const {
+      return VK_NULL_HANDLE;
+    }
   };
 
   explicit SwapContext(const Gpu &gpu, std::unique_ptr<Impl> impl,
@@ -554,9 +571,17 @@ struct SwapContext {
   SwapContext(const SwapContext &) = delete;
   SwapContext &operator=(const SwapContext &) = delete;
 
+  [[nodiscard]] bool supportsPipelining() const;
+  [[nodiscard]] size_t currentSlot() const {
+    return this->activeSlot;
+  }
+  [[nodiscard]] VkSemaphore syncSemaphoreHandle() const {
+    return this->impl->syncSemaphoreHandle();
+  }
+  void setActiveSlot(const size_t slot) { this->activeSlot = slot; }
   void scheduleFrames();
   void scheduleFrameHistory();
-  void endRound(uint64_t timelineAdvance);
+  void endRound(uint64_t timelineAdvance, uint64_t completedTimeline);
   [[nodiscard]] VkExtent2D flowExtent() const;
   void submitSource(VkImage realImage, std::span<const VkSemaphore> waits,
                     VkSemaphore ready, uint64_t timelineValue,
@@ -568,12 +593,14 @@ struct SwapContext {
                        const std::function<void(VkCommandBuffer)> &overlay);
 
   uint64_t timelineIndex{1};
+  uint64_t lastCompletedTimeline{0};
   size_t backendFrameIndex{0};
   size_t frameIndex{0};
+  size_t activeSlot{0};
   size_t generatedCount{0};
   bool historyPrimed{false};
-  bool renderFenceInFlight{false};
-  Fence renderFence;
+  std::array<bool, inFlightSlots> renderFenceInFlight{};
+  std::array<Fence, inFlightSlots> renderFences;
 
 private:
   std::unique_ptr<Impl> impl;
@@ -583,6 +610,45 @@ private:
 createLsfgImpl(const Gpu &gpu, const ModelPipelines &pipelines,
                VkExtent2D extent, VkFormat transportFormat,
                size_t generatedFrames, float flowArg, bool perf);
+
+struct PendingPresentFrame {
+  uint32_t virtualIndex{0};
+  uint64_t sequence{0};
+  uint64_t sourceTimeline{0};
+  uint64_t genDoneTimeline{0};
+  size_t generatedCount{0};
+  bool warmup{false};
+  bool hasAppDoneSemaphore{false};
+  uint64_t gameFrameNs{16'666'666};
+};
+
+struct PresenterState {
+  std::mutex mutex;
+  std::condition_variable queueCv;
+  std::condition_variable virtualCv;
+  std::deque<PendingPresentFrame> queue;
+  bool stop{false};
+  std::atomic<bool> outOfDate{false};
+  // Number of app threads currently blocked in the acquire wait on this
+  // state; teardown must wait for it to reach zero before destroying it.
+  std::atomic<int> acquireWaiters{0};
+  std::thread thread;
+
+  ~PresenterState() {
+    {
+      std::lock_guard lock(mutex);
+      stop = true;
+    }
+    queueCv.notify_all();
+    while (this->acquireWaiters.load(std::memory_order_acquire) != 0) {
+      virtualCv.notify_all();
+      std::this_thread::yield();
+    }
+    virtualCv.notify_all();
+    if (thread.joinable())
+      thread.join();
+  }
+};
 
 struct SwapchainState {
   VkSwapchainKHR handle{VK_NULL_HANDLE};
@@ -594,16 +660,39 @@ struct SwapchainState {
   std::vector<VkImage> images;
   uint32_t minImageCount{0};
   bool provisioned{false};
+  bool virtualized{false};
   bool formatSupported{false};
   std::string unsupportedReason;
   OverlayTargets overlay;
   std::unique_ptr<SwapContext> context;
   bool contextAttempted{false};
   uint64_t sequence{0};
+  std::chrono::steady_clock::time_point prevPresentArrival{};
+  uint64_t smoothedGameFrameNs{16'666'666};
   std::vector<VkSemaphore> acquireSemaphores;
+  // Acquire semaphores retired after presenter errors: an acquired-but-
+  // unconsumed binary semaphore must never be re-signaled, so it is replaced
+  // and kept alive here until teardown (after DeviceWaitIdle) destroys it.
+  std::vector<VkSemaphore> retiredSemaphores;
   std::vector<std::pair<VkSemaphore, VkSemaphore>> postCopy;
   std::vector<VkSemaphore> realReady;
   std::vector<CommandBuffer> overlayCommands;
+
+  std::vector<Image> virtualImages;
+  std::vector<bool> virtualBusy;
+  std::vector<Fence> virtualFences;
+  std::vector<bool> virtualFenceInFlight;
+  std::vector<VkSemaphore> virtualAppDoneSemaphores;
+  size_t nextVirtualAcquire{0};
+  std::vector<std::vector<Image>> stagingGenImages;
+  std::vector<std::vector<CommandBuffer>> presenterGenCommands;
+  std::vector<CommandBuffer> presenterRealCommands;
+  std::vector<std::vector<VkSemaphore>> presenterGenAcqSemaphores;
+  std::vector<std::vector<VkSemaphore>> presenterGenPresSemaphores;
+  std::vector<VkSemaphore> presenterRealAcqSemaphores;
+  std::vector<VkSemaphore> presenterRealPresSemaphores;
+  std::unique_ptr<PresenterState> presenter;
+
   bool initialized{false};
 };
 
@@ -672,12 +761,27 @@ void initializeSwapchainState(Gpu &gpu, SwapchainState &state, VkQueue queue);
 void destroySwapchain(VkDevice device, VkSwapchainKHR swapchain,
                       const VkAllocationCallbacks *allocator);
 
+[[nodiscard]] VkResult getSwapchainImages(VkDevice device,
+                                          VkSwapchainKHR swapchain,
+                                          uint32_t *imageCount,
+                                          VkImage *images);
+[[nodiscard]] VkResult acquireNextImage(VkDevice device,
+                                        VkSwapchainKHR swapchain,
+                                        uint64_t timeout,
+                                        VkSemaphore semaphore, VkFence fence,
+                                        uint32_t *imageIndex);
+[[nodiscard]] VkResult acquireNextImage2(
+    VkDevice device, const VkAcquireNextImageInfoKHR *acquireInfo,
+    uint32_t *imageIndex);
+void startPresenter(Gpu &gpu, SwapchainState &state);
+void stopPresenter(SwapchainState &state);
 [[nodiscard]] VkResult presentFrames(VkQueue queue,
                                      const VkPresentInfoKHR *info);
 
 void overlayInitialize(const Gpu &gpu, SwapchainState &state);
 void overlayShutdown();
 void overlayBuildUi(const Gpu &gpu, SwapchainState &state);
+[[nodiscard]] bool overlayActive();
 void overlayRecord(const Gpu &gpu, SwapchainState &state,
                    VkCommandBuffer commandBuffer, uint32_t imageIndex);
 

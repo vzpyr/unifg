@@ -6,7 +6,9 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace unifg {
@@ -14,6 +16,60 @@ namespace {
 std::unique_ptr<LayerInfo> globalLayerInfo;
 std::unique_ptr<InstanceState> globalInstanceState;
 std::once_flag initializeOnce;
+
+std::shared_mutex &handleMapMutex() {
+  static std::shared_mutex mutex;
+  return mutex;
+}
+
+std::unordered_map<VkQueue, Gpu *> &queueToGpuMap() {
+  static std::unordered_map<VkQueue, Gpu *> map;
+  return map;
+}
+
+std::unordered_map<VkDevice, Gpu *> &deviceToGpuMap() {
+  static std::unordered_map<VkDevice, Gpu *> map;
+  return map;
+}
+
+[[nodiscard]] Gpu *findGpuByQueue(const VkQueue queue) {
+  const std::shared_lock lock(handleMapMutex());
+  const auto found = queueToGpuMap().find(queue);
+  return found == queueToGpuMap().end() ? nullptr : found->second;
+}
+
+[[nodiscard]] Gpu *findGpuByDevice(const VkDevice device) {
+  const std::shared_lock lock(handleMapMutex());
+  const auto found = deviceToGpuMap().find(device);
+  return found == deviceToGpuMap().end() ? nullptr : found->second;
+}
+
+void registerDeviceHandle(const VkDevice device, Gpu *const gpu) {
+  if (device == VK_NULL_HANDLE || !gpu)
+    return;
+  const std::unique_lock lock(handleMapMutex());
+  deviceToGpuMap()[device] = gpu;
+}
+
+void registerQueueHandle(const VkQueue queue, Gpu *const gpu) {
+  if (queue == VK_NULL_HANDLE || !gpu)
+    return;
+  const std::unique_lock lock(handleMapMutex());
+  queueToGpuMap()[queue] = gpu;
+}
+
+void unregisterDeviceHandles(const VkDevice device, const Gpu *const gpu) {
+  const std::unique_lock lock(handleMapMutex());
+  deviceToGpuMap().erase(device);
+  std::erase_if(queueToGpuMap(),
+                [gpu](const auto &entry) { return entry.second == gpu; });
+}
+
+template <typename T>
+[[nodiscard]] T optionalDeviceProc(PFN_vkGetDeviceProcAddr next, VkDevice device,
+                                   const char *name) {
+  return reinterpret_cast<T>(next(device, name));
+}
 
 template <typename T>
 [[nodiscard]] T instanceProc(PFN_vkGetInstanceProcAddr next,
@@ -66,6 +122,10 @@ template <typename T>
       .GetPhysicalDeviceSurfaceCapabilitiesKHR =
           instanceProc<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(
               next, instance, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+              false),
+      .GetPhysicalDeviceSurfacePresentModesKHR =
+          instanceProc<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>(
+              next, instance, "vkGetPhysicalDeviceSurfacePresentModesKHR",
               false),
       .DestroySurfaceKHR = instanceProc<PFN_vkDestroySurfaceKHR>(
           next, instance, "vkDestroySurfaceKHR", false),
@@ -275,6 +335,102 @@ void initializeLayer() {
              +[](VkDevice device, VkSwapchainKHR swapchain,
                  const VkAllocationCallbacks *allocator) {
                destroySwapchain(device, swapchain, allocator);
+             })},
+        {"vkGetSwapchainImagesKHR",
+         reinterpret_cast<PFN_vkVoidFunction>(
+             +[](VkDevice device, VkSwapchainKHR swapchain,
+                 uint32_t *imageCount, VkImage *images) -> VkResult {
+               return getSwapchainImages(device, swapchain, imageCount, images);
+             })},
+        {"vkAcquireNextImageKHR",
+         reinterpret_cast<PFN_vkVoidFunction>(
+             +[](VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
+                 VkSemaphore semaphore, VkFence fence,
+                 uint32_t *imageIndex) -> VkResult {
+               return acquireNextImage(device, swapchain, timeout, semaphore,
+                                       fence, imageIndex);
+             })},
+        {"vkAcquireNextImage2KHR",
+         reinterpret_cast<PFN_vkVoidFunction>(
+             +[](VkDevice device, const VkAcquireNextImageInfoKHR *acquireInfo,
+                 uint32_t *imageIndex) -> VkResult {
+               return acquireNextImage2(device, acquireInfo, imageIndex);
+             })},
+        {"vkQueueSubmit",
+         reinterpret_cast<PFN_vkVoidFunction>(
+             +[](VkQueue queue, uint32_t submitCount,
+                 const VkSubmitInfo *submits, VkFence fence) -> VkResult {
+               Gpu *gpu = findGpuByQueue(queue);
+               if (!gpu || !gpu->dfn.QueueSubmit)
+                 return VK_ERROR_DEVICE_LOST;
+               const std::lock_guard lock(gpu->queueMutex);
+               return gpu->dfn.QueueSubmit(queue, submitCount, submits, fence);
+             })},
+        {"vkQueueSubmit2",
+         reinterpret_cast<PFN_vkVoidFunction>(
+             +[](VkQueue queue, uint32_t submitCount,
+                 const VkSubmitInfo2 *submits, VkFence fence) -> VkResult {
+               Gpu *gpu = findGpuByQueue(queue);
+               if (!gpu || !gpu->dfn.QueueSubmit2)
+                 return VK_ERROR_DEVICE_LOST;
+               const std::lock_guard lock(gpu->queueMutex);
+               return gpu->dfn.QueueSubmit2(queue, submitCount, submits, fence);
+             })},
+        {"vkQueueSubmit2KHR",
+         reinterpret_cast<PFN_vkVoidFunction>(
+             +[](VkQueue queue, uint32_t submitCount,
+                 const VkSubmitInfo2KHR *submits, VkFence fence) -> VkResult {
+               Gpu *gpu = findGpuByQueue(queue);
+               if (!gpu || !gpu->dfn.QueueSubmit2KHR)
+                 return VK_ERROR_DEVICE_LOST;
+               const std::lock_guard lock(gpu->queueMutex);
+               return gpu->dfn.QueueSubmit2KHR(queue, submitCount, submits,
+                                               fence);
+             })},
+        {"vkQueueWaitIdle",
+         reinterpret_cast<PFN_vkVoidFunction>(+[](VkQueue queue) -> VkResult {
+           Gpu *gpu = findGpuByQueue(queue);
+           if (!gpu || !gpu->dfn.QueueWaitIdle)
+             return VK_ERROR_DEVICE_LOST;
+           const std::lock_guard lock(gpu->queueMutex);
+           return gpu->dfn.QueueWaitIdle(queue);
+         })},
+        {"vkDeviceWaitIdle",
+         reinterpret_cast<PFN_vkVoidFunction>(+[](VkDevice device) -> VkResult {
+           Gpu *gpu = findGpuByDevice(device);
+           if (!gpu || !gpu->dfn.DeviceWaitIdle)
+             return VK_ERROR_DEVICE_LOST;
+           const std::lock_guard lock(gpu->queueMutex);
+           return gpu->dfn.DeviceWaitIdle(device);
+         })},
+        {"vkGetDeviceQueue",
+         reinterpret_cast<PFN_vkVoidFunction>(
+             +[](VkDevice device, uint32_t queueFamilyIndex,
+                 uint32_t queueIndex, VkQueue *queue) {
+               Gpu *gpu = findGpuByDevice(device);
+               if (!gpu || !gpu->dfn.GetDeviceQueue) {
+                 if (queue)
+                   *queue = VK_NULL_HANDLE;
+                 return;
+               }
+               gpu->dfn.GetDeviceQueue(device, queueFamilyIndex, queueIndex,
+                                       queue);
+               if (queue)
+                 registerQueueHandle(*queue, gpu);
+             })},
+        {"vkGetDeviceQueue2",
+         reinterpret_cast<PFN_vkVoidFunction>(
+             +[](VkDevice device, const VkDeviceQueueInfo2 *queueInfo,
+                 VkQueue *queue) {
+               Gpu *gpu = findGpuByDevice(device);
+               if (!gpu || !gpu->dfn.GetDeviceQueue2) {
+                 if (queue)
+                   *queue = VK_NULL_HANDLE;
+                 return;
+               }
+               gpu->dfn.GetDeviceQueue2(device, queueInfo, queue);
+               if (queue)
+                 registerQueueHandle(*queue, gpu);
              })},
         {"vkQueuePresentKHR",
          reinterpret_cast<PFN_vkVoidFunction>(
@@ -688,6 +844,14 @@ VkResult createDevice(const VkPhysicalDevice physical,
             nextDevice, *device, "vkDestroyFramebuffer"),
         .QueueSubmit =
             deviceProc<PFN_vkQueueSubmit>(nextDevice, *device, "vkQueueSubmit"),
+        .QueueSubmit2 = optionalDeviceProc<PFN_vkQueueSubmit2>(
+            nextDevice, *device, "vkQueueSubmit2"),
+        .QueueSubmit2KHR = optionalDeviceProc<PFN_vkQueueSubmit2KHR>(
+            nextDevice, *device, "vkQueueSubmit2KHR"),
+        .QueueWaitIdle = optionalDeviceProc<PFN_vkQueueWaitIdle>(
+            nextDevice, *device, "vkQueueWaitIdle"),
+        .GetDeviceQueue2 = optionalDeviceProc<PFN_vkGetDeviceQueue2>(
+            nextDevice, *device, "vkGetDeviceQueue2"),
         .CreateSwapchainKHR = deviceProc<PFN_vkCreateSwapchainKHR>(
             nextDevice, *device, "vkCreateSwapchainKHR"),
         .DestroySwapchainKHR = deviceProc<PFN_vkDestroySwapchainKHR>(
@@ -696,6 +860,8 @@ VkResult createDevice(const VkPhysicalDevice physical,
             nextDevice, *device, "vkGetSwapchainImagesKHR"),
         .AcquireNextImageKHR = deviceProc<PFN_vkAcquireNextImageKHR>(
             nextDevice, *device, "vkAcquireNextImageKHR"),
+        .AcquireNextImage2KHR = optionalDeviceProc<PFN_vkAcquireNextImage2KHR>(
+            nextDevice, *device, "vkAcquireNextImage2KHR"),
         .QueuePresentKHR = deviceProc<PFN_vkQueuePresentKHR>(
             nextDevice, *device, "vkQueuePresentKHR"),
     };
@@ -710,7 +876,16 @@ VkResult createDevice(const VkPhysicalDevice physical,
     gpu->createdQueues.emplace_back(
         info->pQueueCreateInfos[index].queueFamilyIndex,
         info->pQueueCreateInfos[index].queueCount);
+  Gpu *const gpuPtr = gpu.get();
   globalInstanceState->devices.emplace(*device, std::move(gpu));
+  registerDeviceHandle(*device, gpuPtr);
+  for (const auto &[family, count] : gpuPtr->createdQueues) {
+    for (uint32_t index = 0; index < count; ++index) {
+      VkQueue q{VK_NULL_HANDLE};
+      gpuPtr->dfn.GetDeviceQueue(*device, family, index, &q);
+      registerQueueHandle(q, gpuPtr);
+    }
+  }
   log("vulkan device created");
   return VK_SUCCESS;
 }
@@ -724,10 +899,6 @@ void destroyDevice(const VkDevice device,
   if (found == globalInstanceState->devices.end())
     return;
   Gpu &gpu = *found->second;
-  gpu.dfn.DeviceWaitIdle(device);
-
-  if (globalInstanceState->overlayDevice == device)
-    overlayShutdown();
 
   std::vector<VkSwapchainKHR> owned;
   for (auto &[handle, state] : swapchainStates())
@@ -735,6 +906,14 @@ void destroyDevice(const VkDevice device,
       owned.push_back(handle);
   for (const VkSwapchainKHR handle : owned)
     teardownSwapchain(handle);
+
+  {
+    const std::lock_guard queueLock(gpu.queueMutex);
+    gpu.dfn.DeviceWaitIdle(device);
+  }
+
+  if (globalInstanceState->overlayDevice == device)
+    overlayShutdown();
 
   if (globalInstanceState->pipelineDevice == device) {
     globalInstanceState->pipelines.reset();
@@ -747,6 +926,7 @@ void destroyDevice(const VkDevice device,
   if (gpu.ifn.GetDeviceProcAddr)
     destroy = reinterpret_cast<PFN_vkDestroyDevice>(
         gpu.ifn.GetDeviceProcAddr(device, "vkDestroyDevice"));
+  unregisterDeviceHandles(device, &gpu);
   globalInstanceState->devices.erase(found);
   if (!destroy) {
     log("vkDestroyDevice is unavailable; the device was not destroyed");
@@ -794,15 +974,26 @@ PFN_vkVoidFunction VKAPI_CALL globalGetDeviceProcAddr(VkDevice device,
     return nullptr;
   if (!globalLayerInfo)
     return nullptr;
-  if (const PFN_vkVoidFunction function = getProcAddr(name))
+  Gpu *gpu = findGpuByDevice(device);
+  if (const PFN_vkVoidFunction function = getProcAddr(name)) {
+    if (gpu) {
+      const std::string key(name);
+      if (key == "vkQueueSubmit2" && !gpu->dfn.QueueSubmit2)
+        return nullptr;
+      if (key == "vkQueueSubmit2KHR" && !gpu->dfn.QueueSubmit2KHR)
+        return nullptr;
+      if (key == "vkQueueWaitIdle" && !gpu->dfn.QueueWaitIdle)
+        return nullptr;
+      if (key == "vkGetDeviceQueue2" && !gpu->dfn.GetDeviceQueue2)
+        return nullptr;
+      if (key == "vkAcquireNextImage2KHR" && !gpu->dfn.AcquireNextImage2KHR)
+        return nullptr;
+    }
     return function;
-  InstanceState *state = globalInstanceState.get();
-  if (!state)
+  }
+  if (!gpu || !gpu->ifn.GetDeviceProcAddr)
     return nullptr;
-  const auto found = state->devices.find(device);
-  if (found == state->devices.end() || !found->second->ifn.GetDeviceProcAddr)
-    return nullptr;
-  return found->second->ifn.GetDeviceProcAddr(device, name);
+  return gpu->ifn.GetDeviceProcAddr(device, name);
 }
 
 } // namespace unifg

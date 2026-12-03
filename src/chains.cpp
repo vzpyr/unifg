@@ -880,11 +880,12 @@ struct LsfgImpl final : SwapContext::Impl {
   Image blackImage;
   TimelineSemaphore syncSemaphore;
   TimelineSemaphore prepassSemaphore;
-  CommandBuffer sourceCommand;
+  std::array<CommandBuffer, SwapContext::inFlightSlots> sourceCommands;
   std::array<std::optional<CommandBuffer>, commandPhaseCount> prepassCommands;
   std::vector<std::array<std::optional<CommandBuffer>, commandPhaseCount>>
       computeCommands;
-  std::vector<CommandBuffer> generatedCommands;
+  std::array<std::vector<CommandBuffer>, SwapContext::inFlightSlots>
+      generatedCommands;
   Mipmaps mipmaps;
   std::array<Alpha0, 7> alpha0;
   std::array<Alpha1, 7> alpha1;
@@ -900,14 +901,21 @@ struct LsfgImpl final : SwapContext::Impl {
                                  flowArg, perf)),
         sourceImages{
             Image(gpu, extent, transportFormat,
-                  VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                  VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                   ctx.imagePool.get()),
             Image(gpu, extent, transportFormat,
-                  VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                  VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                   ctx.imagePool.get()),
         },
         blackImage(gpu, VkExtent2D{4, 4}), syncSemaphore(gpu, 0),
-        prepassSemaphore(gpu, 0), sourceCommand(gpu),
+        prepassSemaphore(gpu, 0),
+        sourceCommands{CommandBuffer(gpu), CommandBuffer(gpu),
+                       CommandBuffer(gpu), CommandBuffer(gpu),
+                       CommandBuffer(gpu)},
         mipmaps(ctx, this->sourceImages),
         alpha0{
             Alpha0(ctx, this->mipmaps.images.at(0)),
@@ -936,8 +944,11 @@ struct LsfgImpl final : SwapContext::Impl {
     }
     for (size_t index = 0; index < count; ++index)
       this->computeCommands.emplace_back();
-    for (size_t index = 0; index < count; ++index)
-      this->generatedCommands.emplace_back(gpu);
+    for (size_t slot = 0; slot < SwapContext::inFlightSlots; ++slot) {
+      this->generatedCommands[slot].reserve(count);
+      for (size_t index = 0; index < count; ++index)
+        this->generatedCommands[slot].emplace_back(gpu);
+    }
 
     for (size_t output = 0; output < this->destImages.size(); ++output) {
       Pass &pass = this->passes.emplace_back();
@@ -1087,15 +1098,19 @@ struct LsfgImpl final : SwapContext::Impl {
     }
   }
 
+  [[nodiscard]] bool supportsPipelining() const override { return true; }
+
   void scheduleFrameHistory(SwapContext &context) override {
     this->framePhase = context.frameIndex;
     this->recordPrepass();
     const CommandBuffer &prepass =
         *this->prepassCommands.at(context.frameIndex % commandPhaseCount);
+    const size_t slot = context.currentSlot();
     prepass.submit(*this->gpu, {}, this->syncSemaphore.handle(),
-                   context.timelineIndex, {}, this->prepassSemaphore.handle(),
-                   context.timelineIndex, context.renderFence.handle());
-    context.renderFenceInFlight = true;
+                   context.timelineIndex, {}, this->syncSemaphore.handle(),
+                   context.timelineIndex + 1U,
+                   context.renderFences[slot].handle());
+    context.renderFenceInFlight[slot] = true;
   }
 
   void
@@ -1124,16 +1139,28 @@ struct LsfgImpl final : SwapContext::Impl {
                 VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL),
     };
-    CommandBuffer &commandBuffer = this->sourceCommand;
+    CommandBuffer &commandBuffer =
+        this->sourceCommands.at(context.currentSlot());
     commandBuffer.begin(*this->gpu);
     commandBuffer.blit(*this->gpu, preBarriers, realImage, target.handle(),
                        this->ctx.sourceExtent, postBarriers);
-    overlay(commandBuffer.handle());
+    if (overlay)
+      overlay(commandBuffer.handle());
     commandBuffer.end(*this->gpu);
-    commandBuffer.submit(*this->gpu, waits, VK_NULL_HANDLE, 0,
-                         std::array{ready}, this->syncSemaphore.handle(),
-                         timelineValue);
+    const VkSemaphore waitTimeline = context.lastCompletedTimeline > 0
+                                         ? this->syncSemaphore.handle()
+                                         : VK_NULL_HANDLE;
+    std::vector<VkSemaphore> signals;
+    if (ready != VK_NULL_HANDLE)
+      signals.push_back(ready);
+    commandBuffer.submit(*this->gpu, waits, waitTimeline,
+                         context.lastCompletedTimeline, signals,
+                         this->syncSemaphore.handle(), timelineValue);
     context.backendFrameIndex++;
+  }
+
+  [[nodiscard]] VkSemaphore syncSemaphoreHandle() const override {
+    return this->syncSemaphore.handle();
   }
 
   void submitGenerated(
@@ -1165,24 +1192,36 @@ struct LsfgImpl final : SwapContext::Impl {
                 VK_ACCESS_MEMORY_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR),
     };
-    CommandBuffer &commandBuffer = this->generatedCommands.at(index);
+    const size_t slot = context.currentSlot();
+    CommandBuffer &commandBuffer = this->generatedCommands[slot].at(index);
     commandBuffer.begin(*this->gpu);
     commandBuffer.blit(*this->gpu, preBarriers, source.handle(), swapImage,
                        sourceExtent, this->ctx.sourceExtent, postBarriers);
     static_cast<void>(framebufferIndex);
-    overlay(commandBuffer.handle());
+    if (overlay)
+      overlay(commandBuffer.handle());
     commandBuffer.end(*this->gpu);
 
-    std::vector<VkSemaphore> waits{acquire};
+    std::vector<VkSemaphore> waits;
+    if (acquire != VK_NULL_HANDLE)
+      waits.push_back(acquire);
     if (previous != VK_NULL_HANDLE)
       waits.push_back(previous);
-    const std::array<VkSemaphore, 2> signals{present, own};
+    std::vector<VkSemaphore> signals;
+    if (present != VK_NULL_HANDLE)
+      signals.push_back(present);
+    if (own != VK_NULL_HANDLE)
+      signals.push_back(own);
+    const VkSemaphore signalTimeline =
+        withFence ? this->syncSemaphore.handle() : VK_NULL_HANDLE;
+    const uint64_t signalValue =
+        withFence ? (context.timelineIndex + 1U + context.generatedCount) : 0U;
     commandBuffer.submit(*this->gpu, waits, this->syncSemaphore.handle(),
-                         timelineWait, signals, VK_NULL_HANDLE, 0,
-                         withFence ? context.renderFence.handle()
+                         timelineWait, signals, signalTimeline, signalValue,
+                         withFence ? context.renderFences[slot].handle()
                                    : VK_NULL_HANDLE);
     if (withFence)
-      context.renderFenceInFlight = true;
+      context.renderFenceInFlight[slot] = true;
   }
 
   [[nodiscard]] VkExtent2D flowExtent() const override {
@@ -1201,10 +1240,15 @@ createLsfgImpl(const Gpu &gpu, const ModelPipelines &pipelines,
 
 SwapContext::SwapContext(const Gpu &gpu, std::unique_ptr<Impl> impl,
                          const size_t generatedFrames)
-    : generatedCount(generatedFrames), renderFence(gpu), impl(std::move(impl)) {
-}
+    : generatedCount(generatedFrames),
+      renderFences{Fence(gpu), Fence(gpu), Fence(gpu), Fence(gpu), Fence(gpu)},
+      impl(std::move(impl)) {}
 
 SwapContext::~SwapContext() = default;
+
+bool SwapContext::supportsPipelining() const {
+  return this->impl->supportsPipelining();
+}
 
 void SwapContext::scheduleFrames() { this->impl->scheduleFrames(*this); }
 
@@ -1212,8 +1256,10 @@ void SwapContext::scheduleFrameHistory() {
   this->impl->scheduleFrameHistory(*this);
 }
 
-void SwapContext::endRound(const uint64_t timelineAdvance) {
+void SwapContext::endRound(const uint64_t timelineAdvance,
+                           const uint64_t completedTimeline) {
   this->timelineIndex += timelineAdvance;
+  this->lastCompletedTimeline = completedTimeline;
   this->frameIndex++;
 }
 

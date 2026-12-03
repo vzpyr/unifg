@@ -305,7 +305,10 @@ void overlayInitialize(const Gpu &gpu, SwapchainState &state) {
   }
   imguiGpu = &gpu;
   if (instance->overlayInitialized) {
-    gpu.dfn.DeviceWaitIdle(gpu.device);
+    {
+      const std::lock_guard qLock(gpu.queueMutex);
+      gpu.dfn.DeviceWaitIdle(gpu.device);
+    }
     ImGui_ImplVulkan_Shutdown();
     instance->overlayInitialized = false;
   }
@@ -552,9 +555,13 @@ void overlayBuildUi(const Gpu &gpu, SwapchainState &state) {
   ImGui::Render();
 }
 
+bool overlayActive() { return config().fpsOverlay || menuOpen; }
+
 void overlayRecord(const Gpu &gpu, SwapchainState &state,
                    const VkCommandBuffer commandBuffer,
                    const uint32_t imageIndex) {
+  if (!overlayActive())
+    return;
   InstanceState *instance = instanceState();
   if (!instance || !instance->overlayInitialized || !imguiContext ||
       instance->overlayDevice != gpu.device)
