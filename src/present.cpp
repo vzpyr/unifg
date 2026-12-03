@@ -97,6 +97,20 @@ void presenterLoop(Gpu &gpu, SwapchainState &state) {
   const VkSemaphore syncSem =
       state.context ? state.context->syncSemaphoreHandle() : VK_NULL_HANDLE;
 
+  // Hitch tracing: log anomalous output gaps so a stutter can be attributed
+  // to the presenter (gap here) or to the game (gap in presentVirtualized).
+  auto lastOutputPresent = std::chrono::steady_clock::now();
+  const auto noteOutputPresent = [&](const char *kind) {
+    const auto now = std::chrono::steady_clock::now();
+    const double gapMs = std::chrono::duration<double, std::milli>(
+                             now - lastOutputPresent)
+                             .count();
+    lastOutputPresent = now;
+    if (gapMs > 20.0)
+      log(std::string("output hitch: gap=") + std::to_string(gapMs) +
+          "ms kind=" + kind);
+  };
+
   // After a presenter error an acquire semaphore may have been signaled
   // without ever being waited on; reusing it would re-signal a binary
   // semaphore, so replace all of this slot's acquire semaphores with fresh
@@ -213,6 +227,7 @@ void presenterLoop(Gpu &gpu, SwapchainState &state) {
                        std::array{presSem}, VK_NULL_HANDLE, 0);
             if (!presentReal(presSem, realIdx))
               break;
+            noteOutputPresent("gen");
             generatedPresentCount().fetch_add(1, std::memory_order_relaxed);
 
             const auto targetTime =
@@ -223,6 +238,13 @@ void presenterLoop(Gpu &gpu, SwapchainState &state) {
             });
             if (pres.stop)
               break;
+            const double overMs =
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - targetTime)
+                    .count();
+            if (overMs > 4.0)
+              log("slice overshoot: " + std::to_string(overMs) +
+                  "ms (gen " + std::to_string(i) + ")");
           }
         }
 
@@ -254,8 +276,10 @@ void presenterLoop(Gpu &gpu, SwapchainState &state) {
             }
             cmd.submit(gpu, waits, tlWait, tlValue, std::array{presSem},
                        VK_NULL_HANDLE, 0, state.virtualFences.at(vIdx).handle());
-            if (presentReal(presSem, realIdx))
+            if (presentReal(presSem, realIdx)) {
+              noteOutputPresent("real");
               realPresentCount().fetch_add(1, std::memory_order_relaxed);
+            }
           }
         }
       } catch (const std::exception &error) {
@@ -288,6 +312,11 @@ presentVirtualized(Gpu &gpu, SwapchainState &state,
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             presentStart - state.prevPresentArrival)
             .count());
+    // Hitch tracing: a game present arriving >30ms late (but not a pause) is
+    // a game-side frame spike, independent of the presenter.
+    if (elapsed > 30'000'000U && elapsed < 500'000'000U)
+      log("game hitch: presentGap=" +
+          std::to_string(static_cast<double>(elapsed) / 1'000'000.0) + "ms");
     if (elapsed >= 2'000'000 && elapsed <= 100'000'000) {
       state.smoothedGameFrameNs =
           (state.smoothedGameFrameNs * 3U + elapsed) / 4U;
