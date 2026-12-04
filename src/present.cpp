@@ -23,6 +23,57 @@ constexpr uint64_t acquireTimeoutNs = 50'000'000;
   return result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
 }
 
+[[nodiscard]] std::shared_ptr<AppPresentChain>
+cloneAppPresentChain(const void *next) {
+  if (!next)
+    return nullptr;
+  auto chain = std::make_shared<AppPresentChain>();
+  for (const VkBaseInStructure *node =
+           static_cast<const VkBaseInStructure *>(next);
+       node; node = node->pNext) {
+    switch (node->sType) {
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT: {
+      const auto *fences =
+          reinterpret_cast<const VkSwapchainPresentFenceInfoEXT *>(node);
+      chain->fences.assign(fences->pFences,
+                           fences->pFences + fences->swapchainCount);
+      break;
+    }
+    case VK_STRUCTURE_TYPE_PRESENT_ID_KHR: {
+      const auto *ids = reinterpret_cast<const VkPresentIdKHR *>(node);
+      chain->presentIds.assign(ids->pPresentIds,
+                               ids->pPresentIds + ids->swapchainCount);
+      break;
+    }
+#ifdef VK_STRUCTURE_TYPE_PRESENT_ID2_KHR
+    case VK_STRUCTURE_TYPE_PRESENT_ID2_KHR: {
+      const auto *ids = reinterpret_cast<const VkPresentId2KHR *>(node);
+      chain->presentIds2.assign(ids->pPresentIds,
+                                ids->pPresentIds + ids->swapchainCount);
+      break;
+    }
+#endif
+    default:
+      break;
+    }
+  }
+  if (chain->fences.empty() && chain->presentIds.empty() &&
+      chain->presentIds2.empty())
+    return nullptr;
+  chain->fenceInfo.swapchainCount =
+      static_cast<uint32_t>(chain->fences.size());
+  chain->fenceInfo.pFences = chain->fences.data();
+  chain->presentId.swapchainCount =
+      static_cast<uint32_t>(chain->presentIds.size());
+  chain->presentId.pPresentIds = chain->presentIds.data();
+#ifdef VK_STRUCTURE_TYPE_PRESENT_ID2_KHR
+  chain->presentId2.swapchainCount =
+      static_cast<uint32_t>(chain->presentIds2.size());
+  chain->presentId2.pPresentIds = chain->presentIds2.data();
+#endif
+  return chain;
+}
+
 [[nodiscard]] VkResult applyRecreation(const VkResult result) {
   if (!recreationRequested().exchange(false))
     return result;
@@ -153,10 +204,11 @@ void presenterLoop(Gpu &gpu, SwapchainState &state) {
   };
 
   const auto presentReal = [&](const VkSemaphore waitSem,
-                               const uint32_t realIdx) {
+                               const uint32_t realIdx,
+                               const void *appChain) {
     const VkPresentInfoKHR pInfo{
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-        .pNext = nullptr,
+        .pNext = appChain,
         .waitSemaphoreCount = 1,
         .pWaitSemaphores = &waitSem,
         .swapchainCount = 1,
@@ -180,18 +232,44 @@ void presenterLoop(Gpu &gpu, SwapchainState &state) {
     return true;
   };
 
+  // Retires app present fences for frames whose real present will never
+  // happen (presenter error, swapchain teardown); apps wait on them with an
+  // infinite timeout after a successful present result, so dropping them
+  // silently would hang the game.
+  const auto signalAppFences = [&](const AppPresentChain &chain) {
+    if (chain.fences.empty())
+      return;
+    const VkSubmitInfo submitInfo{
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+    };
+    const std::lock_guard qLock(gpu.queueMutex);
+    for (const VkFence fence : chain.fences) {
+      gpu.dfn.ResetFences(gpu.device, 1, &fence);
+      gpu.dfn.QueueSubmit(gpu.queue, 1, &submitInfo, fence);
+    }
+  };
+
   while (true) {
     PendingPresentFrame frame{};
     {
       std::unique_lock lock(pres.mutex);
       pres.queueCv.wait(lock, [&] { return pres.stop || !pres.queue.empty(); });
-      if (pres.stop)
+      if (pres.stop) {
+        std::deque<PendingPresentFrame> dropped;
+        dropped.swap(pres.queue);
+        lock.unlock();
+        for (const PendingPresentFrame &pending : dropped)
+          if (pending.appChain)
+            signalAppFences(*pending.appChain);
         break;
+      }
       frame = pres.queue.front();
       pres.queue.pop_front();
       pres.queueCv.notify_all();
     }
 
+    const void *appChain = frame.appChain ? frame.appChain->chain() : nullptr;
+    bool realPresented = false;
     const uint32_t vIdx = frame.virtualIndex;
     if (!pres.outOfDate.load(std::memory_order_relaxed)) {
       try {
@@ -219,7 +297,7 @@ void presenterLoop(Gpu &gpu, SwapchainState &state) {
                     : VK_NULL_HANDLE;
             cmd.submit(gpu, std::array{acqSem}, tlWait, frame.genDoneTimeline,
                        std::array{presSem}, VK_NULL_HANDLE, 0);
-            if (!presentReal(presSem, realIdx))
+            if (!presentReal(presSem, realIdx, nullptr))
               break;
             noteOutputPresent("gen");
             generatedPresentCount().fetch_add(1, std::memory_order_relaxed);
@@ -272,7 +350,8 @@ void presenterLoop(Gpu &gpu, SwapchainState &state) {
             cmd.submit(gpu, waits, tlWait, tlValue, std::array{presSem},
                        VK_NULL_HANDLE, 0,
                        state.virtualFences.at(vIdx).handle());
-            if (presentReal(presSem, realIdx)) {
+            if (presentReal(presSem, realIdx, appChain)) {
+              realPresented = true;
               noteOutputPresent("real");
               realPresentCount().fetch_add(1, std::memory_order_relaxed);
             }
@@ -285,6 +364,9 @@ void presenterLoop(Gpu &gpu, SwapchainState &state) {
       }
     }
 
+    if (!realPresented && frame.appChain)
+      signalAppFences(*frame.appChain);
+
     {
       std::lock_guard lock(pres.mutex);
       state.virtualBusy.at(vIdx) = false;
@@ -296,7 +378,8 @@ void presenterLoop(Gpu &gpu, SwapchainState &state) {
 [[nodiscard]] VkResult
 presentVirtualized(Gpu &gpu, SwapchainState &state,
                    const std::span<const VkSemaphore> waits,
-                   const uint32_t imageIndex, const uint64_t sequence) {
+                   const uint32_t imageIndex, const uint64_t sequence,
+                   std::shared_ptr<AppPresentChain> appChain) {
   if (!state.presenter)
     startPresenter(gpu, state);
   if (state.presenter->outOfDate.load(std::memory_order_relaxed))
@@ -352,6 +435,7 @@ presentVirtualized(Gpu &gpu, SwapchainState &state,
       .virtualIndex = imageIndex,
       .sequence = sequence,
       .gameFrameNs = state.smoothedGameFrameNs,
+      .appChain = std::move(appChain),
   };
 
   if (frameGenerationActive) {
@@ -492,8 +576,9 @@ VkResult presentFrames(const VkQueue queue, const VkPresentInfoKHR *info) {
       inputSetWindow(surface->second, state->extent);
 
     if (state->virtualized) {
-      const VkResult finalResult =
-          presentVirtualized(*gpu, *state, waits, imageIndex, sequence);
+      const VkResult finalResult = presentVirtualized(
+          *gpu, *state, waits, imageIndex, sequence,
+          cloneAppPresentChain(info->pNext));
       if (info->pResults)
         info->pResults[0] = finalResult;
       return finalResult;
