@@ -60,8 +60,7 @@ cloneAppPresentChain(const void *next) {
   if (chain->fences.empty() && chain->presentIds.empty() &&
       chain->presentIds2.empty())
     return nullptr;
-  chain->fenceInfo.swapchainCount =
-      static_cast<uint32_t>(chain->fences.size());
+  chain->fenceInfo.swapchainCount = static_cast<uint32_t>(chain->fences.size());
   chain->fenceInfo.pFences = chain->fences.data();
   chain->presentId.swapchainCount =
       static_cast<uint32_t>(chain->presentIds.size());
@@ -204,8 +203,7 @@ void presenterLoop(Gpu &gpu, SwapchainState &state) {
   };
 
   const auto presentReal = [&](const VkSemaphore waitSem,
-                               const uint32_t realIdx,
-                               const void *appChain) {
+                               const uint32_t realIdx, const void *appChain) {
     const VkPresentInfoKHR pInfo{
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
         .pNext = appChain,
@@ -232,10 +230,6 @@ void presenterLoop(Gpu &gpu, SwapchainState &state) {
     return true;
   };
 
-  // Retires app present fences for frames whose real present will never
-  // happen (presenter error, swapchain teardown); apps wait on them with an
-  // infinite timeout after a successful present result, so dropping them
-  // silently would hang the game.
   const auto signalAppFences = [&](const AppPresentChain &chain) {
     if (chain.fences.empty())
       return;
@@ -576,9 +570,9 @@ VkResult presentFrames(const VkQueue queue, const VkPresentInfoKHR *info) {
       inputSetWindow(surface->second, state->extent);
 
     if (state->virtualized) {
-      const VkResult finalResult = presentVirtualized(
-          *gpu, *state, waits, imageIndex, sequence,
-          cloneAppPresentChain(info->pNext));
+      const VkResult finalResult =
+          presentVirtualized(*gpu, *state, waits, imageIndex, sequence,
+                             cloneAppPresentChain(info->pNext));
       if (info->pResults)
         info->pResults[0] = finalResult;
       return finalResult;

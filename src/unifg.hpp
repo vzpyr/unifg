@@ -609,11 +609,6 @@ createLsfgImpl(const Gpu &gpu, const ModelPipelines &pipelines,
                VkExtent2D extent, VkFormat transportFormat,
                size_t generatedFrames, float flowArg, bool perf);
 
-// App-owned extension structs from VkPresentInfoKHR::pNext that must stay
-// attached to the real present performed by the presenter thread. The app
-// stack memory the original chain lives in is gone once its present call
-// returns, so these are deep copies. Only present-retirement structures are
-// forwarded; everything else keeps the real present's chain empty.
 struct AppPresentChain {
   std::vector<VkFence> fences;
   std::vector<uint64_t> presentIds;
@@ -628,17 +623,15 @@ struct AppPresentChain {
   [[nodiscard]] const void *chain() {
 #ifdef VK_STRUCTURE_TYPE_PRESENT_ID2_KHR
     if (presentId2.swapchainCount != 0) {
-      presentId2.pNext = presentId.swapchainCount != 0 ? &presentId
+      presentId2.pNext = presentId.swapchainCount != 0   ? &presentId
                          : fenceInfo.swapchainCount != 0 ? &fenceInfo
                                                          : nullptr;
-      presentId.pNext =
-          fenceInfo.swapchainCount != 0 ? &fenceInfo : nullptr;
+      presentId.pNext = fenceInfo.swapchainCount != 0 ? &fenceInfo : nullptr;
       return &presentId2;
     }
 #endif
     if (presentId.swapchainCount != 0) {
-      presentId.pNext =
-          fenceInfo.swapchainCount != 0 ? &fenceInfo : nullptr;
+      presentId.pNext = fenceInfo.swapchainCount != 0 ? &fenceInfo : nullptr;
       return &presentId;
     }
     return fenceInfo.swapchainCount != 0 ? &fenceInfo : nullptr;
