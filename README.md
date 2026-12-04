@@ -29,7 +29,7 @@ Simply add `UNIFG_ENABLE=1` in front of your launch command. For example in Stea
 UNIFG_ENABLE=1 %command%
 ```
 
-Press `F8` in game to open the configuration overlay.
+Press `F8` in game to open the configuration overlay. Logs are written to `~/.unifg.log`.
 
 ## Configuration
 
@@ -75,6 +75,12 @@ Simply delete these two files:
 
 ```bash
 rm ~/.local/lib/libunifg.so ~/.local/share/vulkan/implicit_layer.d/unifg_layer.json
+```
+
+Additionally, you might want to delete these two files:
+
+```bash
+rm ~/.unifg.json ~/.unifg.log
 ```
 
 ## License
