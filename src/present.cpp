@@ -45,7 +45,7 @@ cloneAppPresentChain(const void *next) {
                                ids->pPresentIds + ids->swapchainCount);
       break;
     }
-#ifdef VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR
+#ifdef VK_KHR_present_id2
     case VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR: {
       const auto *ids = reinterpret_cast<const VkPresentId2KHR *>(node);
       chain->presentIds2.assign(ids->pPresentIds,
@@ -65,7 +65,7 @@ cloneAppPresentChain(const void *next) {
   chain->presentId.swapchainCount =
       static_cast<uint32_t>(chain->presentIds.size());
   chain->presentId.pPresentIds = chain->presentIds.data();
-#ifdef VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR
+#ifdef VK_KHR_present_id2
   chain->presentId2.swapchainCount =
       static_cast<uint32_t>(chain->presentIds2.size());
   chain->presentId2.pPresentIds = chain->presentIds2.data();

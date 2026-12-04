@@ -616,25 +616,32 @@ struct AppPresentChain {
   VkSwapchainPresentFenceInfoEXT fenceInfo{
       .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT};
   VkPresentIdKHR presentId{.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR};
-#ifdef VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR
+#ifdef VK_KHR_present_id2
   VkPresentId2KHR presentId2{.sType = VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR};
 #endif
 
   [[nodiscard]] const void *chain() {
-#ifdef VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR
+#ifdef VK_KHR_present_id2
     if (presentId2.swapchainCount != 0) {
-      presentId2.pNext = presentId.swapchainCount != 0   ? &presentId
-                         : fenceInfo.swapchainCount != 0 ? &fenceInfo
-                                                         : nullptr;
-      presentId.pNext = fenceInfo.swapchainCount != 0 ? &fenceInfo : nullptr;
+      presentId2.pNext = presentId.swapchainCount != 0
+                             ? static_cast<const void *>(&presentId)
+                         : fenceInfo.swapchainCount != 0
+                             ? static_cast<const void *>(&fenceInfo)
+                             : nullptr;
+      presentId.pNext = fenceInfo.swapchainCount != 0
+                            ? static_cast<const void *>(&fenceInfo)
+                            : nullptr;
       return &presentId2;
     }
 #endif
     if (presentId.swapchainCount != 0) {
-      presentId.pNext = fenceInfo.swapchainCount != 0 ? &fenceInfo : nullptr;
+      presentId.pNext = fenceInfo.swapchainCount != 0
+                            ? static_cast<const void *>(&fenceInfo)
+                            : nullptr;
       return &presentId;
     }
-    return fenceInfo.swapchainCount != 0 ? &fenceInfo : nullptr;
+    return fenceInfo.swapchainCount != 0 ? static_cast<const void *>(&fenceInfo)
+                                         : nullptr;
   }
 };
 
