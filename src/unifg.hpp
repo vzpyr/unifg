@@ -616,12 +616,12 @@ struct AppPresentChain {
   VkSwapchainPresentFenceInfoEXT fenceInfo{
       .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT};
   VkPresentIdKHR presentId{.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR};
-#ifdef VK_STRUCTURE_TYPE_PRESENT_ID2_KHR
-  VkPresentId2KHR presentId2{.sType = VK_STRUCTURE_TYPE_PRESENT_ID2_KHR};
+#ifdef VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR
+  VkPresentId2KHR presentId2{.sType = VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR};
 #endif
 
   [[nodiscard]] const void *chain() {
-#ifdef VK_STRUCTURE_TYPE_PRESENT_ID2_KHR
+#ifdef VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR
     if (presentId2.swapchainCount != 0) {
       presentId2.pNext = presentId.swapchainCount != 0   ? &presentId
                          : fenceInfo.swapchainCount != 0 ? &fenceInfo
